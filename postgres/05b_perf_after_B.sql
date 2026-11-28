@@ -68,3 +68,18 @@ SELECT payment_id, participant_id, amount, payment_date
 FROM payment
 WHERE payment_status = 'pending'
 ORDER BY payment_date DESC;
+-- ---------------------------------------------------------
+-- 3. COMPARISON: SAME QUERIES AS MEMBER A (05a)
+-- ---------------------------------------------------------
+
+-- Same Query: booking_status
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT *
+FROM dive_participant
+WHERE booking_status = 'cancelled';
+
+-- Same Query: tags
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT *
+FROM dive_participant
+WHERE tags @> ARRAY['advanced'];

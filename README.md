@@ -32,6 +32,7 @@ The main objectives are to:
 | Docker | Database environment |
 | SQL | Schema creation, queries, and database management |
 | JavaScript | MongoDB seed and query scripts |
+| Mermaid | Entity Relationship Diagram (ERD) |
 
 ---
 
@@ -68,6 +69,14 @@ The project uses a PostgreSQL composite type:
 - `gps_point`: Represents geographic coordinates using latitude and longitude.
 
 The database also uses arrays and other PostgreSQL-specific features.
+
+### Entity Relationship Diagram
+
+The database structure and relationships between the 12 tables are documented in:
+
+`docs/ERD.md`
+
+The ERD is written using Mermaid and can be rendered directly on GitHub.
 
 ---
 
@@ -119,23 +128,45 @@ Examples include:
 
 MongoDB is used to store flexible diving trip reports.
 
-### Collection
+### Database and Collection
 
-`trip_reports`
+- Database: `diving_club`
+- Collection: `trip_reports`
 
 The seed script is:
 
 `mongo/01_seed_trip_reports.js`
 
-### Queries
+It generates 10,000 trip report documents.
 
-The MongoDB implementation includes:
+### MongoDB Indexes
 
-- Filtering trip reports by diving site.
-- Searching for observed marine wildlife.
-- Filtering environmental conditions.
-- Retrieving reports containing incident logs.
-- Aggregating observed species using `$unwind`, `$group`, and `$sort`.
+The implementation creates indexes on:
+
+- `site.site_id`
+- `wildlife_sightings.species`
+- `sea_conditions.visibility_m` and `sea_conditions.water_temperature_c`
+
+### MongoDB Queries
+
+The project contains five queries divided between the two members.
+
+**Member A — `mongo/queries_A.js`**
+
+- Q1: Filtering trip reports by diving site.
+- Q2: Searching for observed marine wildlife.
+- Q3: Filtering reports by sea visibility and water temperature.
+
+**Member B — `mongo/queries_B.js`**
+
+- Q4: Retrieving reports containing incident logs.
+- Q5: Aggregating observed species using `$unwind`, `$group`, and `$sort`.
+
+### MongoDB Design Justification
+
+The reasons for choosing MongoDB, its document structure, indexes, and implemented queries are explained in:
+
+`docs/mongodb_justification.md`
 
 ---
 
@@ -185,7 +216,12 @@ diving-club-capstone/
 │
 ├── mongo/
 │   ├── 01_seed_trip_reports.js
+│   ├── queries_A.js
 │   └── queries_B.js
+│
+├── docs/
+│   ├── ERD.md
+│   └── mongodb_justification.md
 │
 ├── .gitignore
 └── README.md
@@ -198,42 +234,66 @@ diving-club-capstone/
 ### Requirements
 
 - Docker Desktop
-- PostgreSQL
-- MongoDB
+- Running PostgreSQL container
+- Running MongoDB container
 - Git
+- PowerShell
 
 ### PostgreSQL Setup
 
-Start the PostgreSQL container and connect to the database:
+Connect to the PostgreSQL database:
 
 ```powershell
 docker exec -it advdb-postgres psql -U student -d advdb
 ```
 
-Run the SQL scripts from the project root in PowerShell:
+Run the SQL scripts from the project root in PowerShell, in the following order:
 
 ```powershell
 Get-Content .\postgres\01a_schema_A.sql | docker exec -i advdb-postgres psql -U student -d advdb
+
 Get-Content .\postgres\01b_schema_B.sql | docker exec -i advdb-postgres psql -U student -d advdb
+
+Get-Content .\postgres\02a_seed_A.sql | docker exec -i advdb-postgres psql -U student -d advdb
+
+Get-Content .\postgres\02b_seed_B.sql | docker exec -i advdb-postgres psql -U student -d advdb
+
+Get-Content .\postgres\03a_logic_A.sql | docker exec -i advdb-postgres psql -U student -d advdb
+
+Get-Content .\postgres\03b_logic_B.sql | docker exec -i advdb-postgres psql -U student -d advdb
+
+Get-Content .\postgres\04a_views_roles_A.sql | docker exec -i advdb-postgres psql -U student -d advdb
+
+Get-Content .\postgres\04b_rls_concurrency_B.sql | docker exec -i advdb-postgres psql -U student -d advdb
+
+Get-Content .\postgres\05a_perf_before_A.sql | docker exec -i advdb-postgres psql -U student -d advdb
+
+Get-Content .\postgres\05b_perf_after_B.sql | docker exec -i advdb-postgres psql -U student -d advdb
 ```
 
-Continue with the seed, logic, views, security, and performance scripts in the appropriate order.
-
-**Important:** Run the benchmark data insertion script only once on a fresh database, because it inserts 100,000 benchmark participant records.
+**Important:** The benchmark data insertion script should only be executed once on a fresh database because it inserts a large volume of benchmark records.
 
 ### MongoDB Setup
 
-Run the seed script using MongoDB Shell (`mongosh`):
+Run the MongoDB seed script from PowerShell:
 
-```javascript
-load("mongo/01_seed_trip_reports.js")
+```powershell
+Get-Content .\mongo\01_seed_trip_reports.js | docker exec -i advdb-mongo sh -c 'mongosh -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin diving_club'
 ```
 
-Then execute the MongoDB queries from:
+Run Member A's queries:
 
-```text
-mongo/queries_B.js
+```powershell
+Get-Content .\mongo\queries_A.js | docker exec -i advdb-mongo sh -c 'mongosh -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin diving_club'
 ```
+
+Run Member B's queries:
+
+```powershell
+Get-Content .\mongo\queries_B.js | docker exec -i advdb-mongo sh -c 'mongosh -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin diving_club'
+```
+
+**Important:** The MongoDB seed script initializes the collection and its indexes. Run it only when setting up a fresh database or intentionally resetting the test data.
 
 ---
 
@@ -250,6 +310,7 @@ The project is divided between two members.
 - Views and materialized views.
 - PostgreSQL roles and privileges.
 - Initial performance benchmark.
+- MongoDB queries Q1–Q3.
 
 ### Member B
 
@@ -258,7 +319,7 @@ The project is divided between two members.
 - Equipment and buddy validation.
 - Trip booking procedure and concurrency control.
 - Row-Level Security policies.
-- MongoDB seed data and queries.
+- MongoDB seed data and queries Q4–Q5.
 - Index creation and performance evaluation.
 
 ---

@@ -109,7 +109,25 @@ The seed script `mongo/01_seed_trip_reports.js` generates 10,000 trip report doc
 
 The dataset is used to test the collection, indexes, and implemented queries with a larger volume of documents than the initial sample data.
 
-## 8. PostgreSQL and MongoDB Responsibilities
+## 8. MongoDB Query Execution Results
+
+The five MongoDB queries were executed successfully against the `trip_reports` collection containing 10,000 documents.
+
+| Query | Description | Execution Result |
+|---|---|---|
+| Q1 | Reports by diving site | Successfully returned up to 5 sorted reports |
+| Q2 | Wildlife species search | Successfully returned matching reports (up to 5 displayed) |
+| Q3 | Favorable sea conditions | Successfully returned matching reports (up to 10 displayed) |
+| Q4 | Reports with incidents | Returned 1,250 reports containing incident records |
+| Q5 | Wildlife aggregation | Successfully generated grouped wildlife statistics, displaying the top 10 results |
+
+The execution demonstrates MongoDB's support for filtering nested fields, querying arrays, sorting, projection, limiting, and aggregation.
+
+The seed script also created three custom indexes to support the project's main query patterns.
+
+*Note: The displayed limits refer to the number of results shown, not necessarily the total number of matching documents.*
+
+## 9. PostgreSQL and MongoDB Responsibilities
 
 | PostgreSQL | MongoDB |
 |---|---|
@@ -122,7 +140,7 @@ The dataset is used to test the collection, indexes, and implemented queries wit
 
 The two databases serve complementary purposes within the same application.
 
-## 9. Conclusion
+## 10. Conclusion
 
 Using PostgreSQL and MongoDB allows the Diving Club Management System to demonstrate a polyglot persistence architecture.
 

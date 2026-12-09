@@ -79,6 +79,7 @@ $$;
 
 -- Create the trigger
 
+DROP TRIGGER IF EXISTS before_training_enrollment_check ON training_enrollment;
 CREATE TRIGGER before_training_enrollment_check
 BEFORE INSERT OR UPDATE
 ON training_enrollment

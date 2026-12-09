@@ -40,18 +40,34 @@ Each document represents one diving trip report and may contain:
 
 The document structure allows each report to contain nested objects and arrays without requiring multiple relational joins to retrieve the complete report.
 
-## 4. Why This Data Is Suitable for MongoDB
+## 4. Access Patterns & Why This Data Fits MongoDB
 
-Diving trip reports are not limited to fixed attributes. Different trips may produce different numbers of wildlife observations, weather details, or incident records.
+### Primary Access Patterns on `trip_reports`
+
+1. **Single-read full debriefing:** Load a complete trip report by `site.site_id` or `trip_id` (site metadata, instructor summary, sea/weather conditions, participant depths, sightings, and incidents) in one document fetch (`Q1`).
+2. **Array element search:** Find all reports where a specific marine species was observed inside `wildlife_sightings.species` (`Q2`) or filter reports that logged at least one safety incident in `incident_logs` (`Q4`).
+3. **Environmental range queries:** Filter reports on nested sea-condition attributes (`visibility_m >= 15`, `water_temperature_c BETWEEN 20 AND 27`) (`Q3`).
+4. **Analytical aggregation:** Unwind `wildlife_sightings` across 10,000 documents to compute per-site, per-species sighting totals and average depth (`Q5`).
+
+### Why MongoDB Fits `trip_reports`
+
+Diving trip reports are not limited to fixed attributes. Different trips produce variable numbers of wildlife observations, environmental measurements, and optional incident logs.
 
 A document-oriented database is appropriate because:
 
-1. Each report groups information belonging to one diving trip.
-2. Nested fields represent information naturally associated with the report.
-3. Arrays allow multiple sightings and incidents.
-4. Optional observations can be represented without requiring every document to have exactly the same structure.
+1. **Aggregate boundary:** Each report groups all observations belonging to one diving trip into a single self-contained document.
+2. **Embedded documents:** Nested objects (`site`, `instructor`, `sea_conditions`, `weather_observations`, `instructor_debriefing`) match how debriefing data is captured and read together.
+3. **Native arrays & multikey indexes:** `wildlife_sightings`, `participants_summary`, and `incident_logs` are naturally represented as arrays and indexed directly via multikey indexes.
+4. **Schema flexibility:** Optional incident details or new environmental sensors can be added per trip without altering a rigid table definition.
 
-PostgreSQL remains responsible for the core relational entities and transactional rules, such as divers, instructors, certifications, training, trips, equipment, loans, and payments.
+### What We Would Lose by Keeping `trip_reports` in PostgreSQL
+
+Storing `trip_reports` purely in PostgreSQL would force an awkward trade-off:
+
+- **Normalized relational tables (EAV / multi-table decomposition):** Splitting one report across 5+ child tables (`trip_report`, `report_weather`, `report_sea_conditions`, `report_sighting`, `report_incident`, `report_participant_depth`) would require multi-way `JOIN`s for every single report load, complicate writes, and trigger frequent `ALTER TABLE` migrations whenever field observations evolve.
+- **Single `JSONB` column in PostgreSQL:** While `JSONB` stores nested JSON, it loses MongoDB's expressive array-level aggregation pipeline (`$unwind` + `$group` + `$sort`), per-array-field multikey indexing ergonomics, and horizontal document-sharding model, while bloating PostgreSQL's transactional heap and WAL with large semi-structured blobs unrelated to ACID booking/payment workflows.
+
+PostgreSQL remains responsible for the core relational entities and transactional rules (divers, instructors, certifications, training, trips, equipment, loans, and payments).
 
 ## 5. MongoDB Indexes
 

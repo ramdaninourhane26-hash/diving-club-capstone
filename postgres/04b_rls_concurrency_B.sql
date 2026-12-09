@@ -2,7 +2,7 @@
 -- DIVING CLUB MANAGEMENT SYSTEM
 -- Member B — Part 4: Row-Level Security (RLS) & Concurrency Test Scenario
 -- File: postgres/04b_rls_concurrency_B.sql
--- Execute AFTER 04a_views_roles_A.sql (roles club_admin, club_instructor, club_staff)
+-- Execute AFTER 04a_views_roles_A.sql (roles club_admin, club_instructor, club_staff, club_diver)
 -- ============================================================================
 
 -- ============================================================================
@@ -11,11 +11,16 @@
 ALTER TABLE dive_participant ENABLE ROW LEVEL SECURITY;
 ALTER TABLE dive_participant FORCE ROW LEVEL SECURITY;
 
--- Clean up existing policies if re-running
-DROP POLICY IF EXISTS pol_admin_all_participants      ON dive_participant;
-DROP POLICY IF EXISTS pol_staff_all_participants      ON dive_participant;
-DROP POLICY IF EXISTS pol_instructor_own_trips_select ON dive_participant;
-DROP POLICY IF EXISTS pol_instructor_own_trips_update ON dive_participant;
+-- Clean up any existing policies (including legacy names from earlier drafts)
+DROP POLICY IF EXISTS participant_admin_all            ON dive_participant;
+DROP POLICY IF EXISTS participant_instructor_read      ON dive_participant;
+DROP POLICY IF EXISTS participant_staff_read           ON dive_participant;
+DROP POLICY IF EXISTS participant_diver_read_own       ON dive_participant;
+DROP POLICY IF EXISTS pol_admin_all_participants       ON dive_participant;
+DROP POLICY IF EXISTS pol_staff_all_participants       ON dive_participant;
+DROP POLICY IF EXISTS pol_instructor_own_trips_select  ON dive_participant;
+DROP POLICY IF EXISTS pol_instructor_own_trips_update  ON dive_participant;
+DROP POLICY IF EXISTS pol_diver_own_participants       ON dive_participant;
 
 -- Admin: full access to all participants
 CREATE POLICY pol_admin_all_participants
@@ -69,19 +74,42 @@ CREATE POLICY pol_instructor_own_trips_update
         )
     );
 
+-- Diver: SELECT only their own participation records
+CREATE POLICY pol_diver_own_participants
+    ON dive_participant
+    FOR SELECT
+    TO club_diver
+    USING (
+        diver_id = NULLIF(current_setting('app.current_diver_id', true), '')::INT
+    );
+
 -- ============================================================================
--- 2. RLS VERIFICATION TEST (run interactively or as a check)
+-- 2. RLS VERIFICATION TEST (non-destructive check inside a transaction)
 -- ============================================================================
--- Expected: Instructor 1 only sees participants for trips 1, 3, 10 (not trips 2, 5, 6, 7)
-/*
+-- Instructor 1 is assigned to trips 1, 3, and 10 (6 participants total in seed),
+-- and must NOT see participants from trips 2, 5, 6, 7.
 BEGIN;
 SET LOCAL ROLE club_instructor;
 SET LOCAL app.current_instructor_id = '1';
-SELECT participant_id, trip_id, diver_id, booking_status
-FROM dive_participant
-ORDER BY trip_id, participant_id;
+
+DO $$
+DECLARE
+    v_visible_count INT;
+    v_other_count   INT;
+BEGIN
+    SELECT COUNT(*) INTO v_visible_count FROM dive_participant;
+    SELECT COUNT(*) INTO v_other_count FROM dive_participant WHERE trip_id NOT IN (1, 3, 10);
+
+    IF v_visible_count = 0 OR v_other_count <> 0 THEN
+        RAISE EXCEPTION 'RLS check failed for club_instructor=1: visible=%, other=%',
+            v_visible_count, v_other_count;
+    END IF;
+
+    RAISE NOTICE 'RLS check passed for club_instructor=1: % rows visible (all on trips 1, 3, 10).',
+        v_visible_count;
+END;
+$$;
 ROLLBACK;
-*/
 
 -- ============================================================================
 -- 3. CONCURRENCY TEST SCENARIO (2 simultaneous psql sessions)

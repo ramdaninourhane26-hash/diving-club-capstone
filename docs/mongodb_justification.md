@@ -27,7 +27,7 @@ Each document represents one diving trip report and may contain:
 | Field | Description |
 |---|---|
 | `report_id` | Unique report identifier |
-| `trip_id` | Related PostgreSQL trip identifier |
+| `trip_id` | Trip identifier used for report traceability (see cross-database ID strategy below) |
 | `trip_date` | Date of the diving trip |
 | `trip_type` | Type of diving activity |
 | `site` | Embedded diving site information |
@@ -37,6 +37,12 @@ Each document represents one diving trip report and may contain:
 | `weather_observations` | Weather conditions |
 | `wildlife_sightings` | Observed marine species |
 | `incident_logs` | Recorded incidents |
+
+**Cross-database ID strategy (explicit):**
+- `site.site_id`, `instructor.instructor_id`, and `participants_summary.diver_id` are canonical identifiers taken from the PostgreSQL seed data (`dive_site` IDs 1–6, `instructor` IDs 1–5, `diver` IDs 1–20).
+- The first 10 MongoDB reports reuse `trip_id` values `1–10` and map canonical trip metadata (site ID/name, instructor ID/name, trip date, trip type) from the 10 seeded PostgreSQL `dive_trip` rows. The remaining report content (participants, sea/weather observations, wildlife, debrief, incidents) remains synthetically generated for representative volume.
+- The remaining 9,990 reports use synthetic historical `trip_id` values (`1000 + report_id`, i.e. `1011–11000` for reports 11–10000) to provide representative report volume. These synthetic IDs do **not** correspond to rows in the PostgreSQL `dive_trip` table and are not enforced by cross-database foreign keys.
+- PostgreSQL remains the transactional source of truth for real trip records; MongoDB stores debriefing documents that reference the same domain identifiers for traceability and may include simulated historical trip reports. Identifier traceability is explicit; cross-database record-level consistency is not enforced.
 
 The document structure allows each report to contain nested objects and arrays without requiring multiple relational joins to retrieve the complete report.
 
@@ -65,7 +71,7 @@ A document-oriented database is appropriate because:
 Storing `trip_reports` purely in PostgreSQL would force an awkward trade-off:
 
 - **Normalized relational tables (EAV / multi-table decomposition):** Splitting one report across 5+ child tables (`trip_report`, `report_weather`, `report_sea_conditions`, `report_sighting`, `report_incident`, `report_participant_depth`) would require multi-way `JOIN`s for every single report load, complicate writes, and trigger frequent `ALTER TABLE` migrations whenever field observations evolve.
-- **Single `JSONB` column in PostgreSQL:** While `JSONB` stores nested JSON, it loses MongoDB's expressive array-level aggregation pipeline (`$unwind` + `$group` + `$sort`), per-array-field multikey indexing ergonomics, and horizontal document-sharding model, while bloating PostgreSQL's transactional heap and WAL with large semi-structured blobs unrelated to ACID booking/payment workflows.
+- **Single `JSONB` column in PostgreSQL:** PostgreSQL `JSONB` can store nested JSON and supports querying, indexing, and aggregation. For this project's debrief/history access patterns, however, MongoDB's native document model is a more natural and ergonomic fit (embedded arrays/objects, array-level aggregation pipeline stages such as `$unwind`/`$group`/`$sort`, and straightforward multikey indexing over embedded arrays). Keeping these reports as JSONB blobs in PostgreSQL would also mix large semi-structured debrief documents into the transactional heap/WAL alongside ACID booking/payment workflows.
 
 PostgreSQL remains responsible for the core relational entities and transactional rules (divers, instructors, certifications, training, trips, equipment, loans, and payments).
 
@@ -127,7 +133,7 @@ The dataset is used to test the collection, indexes, and implemented queries wit
 
 ## 8. MongoDB Query Execution Results
 
-The five MongoDB queries were executed successfully against the `trip_reports` collection containing 10,000 documents.
+The five MongoDB queries are documented as a reported project execution result against the `trip_reports` collection containing 10,000 documents; they were not independently re-executed or verified in the current review.
 
 | Query | Description | Execution Result |
 |---|---|---|

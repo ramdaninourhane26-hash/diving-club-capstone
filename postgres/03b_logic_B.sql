@@ -193,3 +193,97 @@ BEGIN
         v_participant_id, p_trip_id, (v_trip.capacity - v_current_count - 1);
 END;
 $$;
+
+-- ============================================================================
+-- 4. TRIGGER : Enforce training-trip max depth at database level
+--    Prevents direct INSERT/UPDATE into dive_trip from bypassing the
+--    procedure-level depth check in book_dive_trip().
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION fn_validate_dive_trip_training_depth()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_level_code      VARCHAR(2);
+    v_level_max_depth INTEGER;
+BEGIN
+    -- Exploration rule is enforced by chk_trip_type_rules; keep this trigger
+    -- focused on training-trip depth vs. certification level limit.
+    IF NEW.trip_type <> 'training' THEN
+        RETURN NEW;
+    END IF;
+
+    IF NEW.target_level_id IS NULL THEN
+        RAISE EXCEPTION 'Training trip % must define a target certification level.', COALESCE(NEW.trip_id, -1);
+    END IF;
+
+    SELECT code, configured_max_depth
+    INTO v_level_code, v_level_max_depth
+    FROM certification_level
+    WHERE level_id = NEW.target_level_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Training trip references unknown certification level ID %.', NEW.target_level_id;
+    END IF;
+
+    IF NEW.planned_max_depth > v_level_max_depth THEN
+        RAISE EXCEPTION
+            'Training trip planned depth (%m) exceeds % configured max depth (%m).',
+            NEW.planned_max_depth, v_level_code, v_level_max_depth;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_validate_dive_trip_training_depth ON dive_trip;
+CREATE TRIGGER trg_validate_dive_trip_training_depth
+BEFORE INSERT OR UPDATE
+ON dive_trip
+FOR EACH ROW
+EXECUTE FUNCTION fn_validate_dive_trip_training_depth();
+
+
+-- ============================================================================
+-- 5. TRIGGER : Prevent lowering a certification max depth below existing
+--    training trips that already reference that level.
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION fn_validate_certification_level_max_depth_update()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_conflicting_trip_id INTEGER;
+    v_conflicting_depth   INTEGER;
+BEGIN
+    IF NEW.configured_max_depth >= OLD.configured_max_depth THEN
+        RETURN NEW;
+    END IF;
+
+    SELECT trip_id, planned_max_depth
+    INTO v_conflicting_trip_id, v_conflicting_depth
+    FROM dive_trip
+    WHERE trip_type = 'training'
+      AND target_level_id = NEW.level_id
+      AND planned_max_depth > NEW.configured_max_depth
+    ORDER BY planned_max_depth DESC, trip_id
+    LIMIT 1;
+
+    IF FOUND THEN
+        RAISE EXCEPTION
+            'Cannot reduce % max depth to %m: training trip % is planned at %m.',
+            NEW.code, NEW.configured_max_depth, v_conflicting_trip_id, v_conflicting_depth;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_validate_certification_level_max_depth_update ON certification_level;
+CREATE TRIGGER trg_validate_certification_level_max_depth_update
+BEFORE UPDATE OF configured_max_depth
+ON certification_level
+FOR EACH ROW
+EXECUTE FUNCTION fn_validate_certification_level_max_depth_update();

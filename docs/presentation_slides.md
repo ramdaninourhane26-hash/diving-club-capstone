@@ -67,7 +67,7 @@ Explain that rules live inside the database layer so no application client can b
 
 ## Slide 6: Concurrency Safety (`SELECT ... FOR UPDATE`)
 **Visual:** Two-timeline sequence diagram (`Session 1` vs `Session 2` on `trip_id = 10`, `capacity = 2`).
-- **Anomaly Prevented:** Lost Update / Write-Skew overbooking under `READ COMMITTED`.
+- **Anomaly Prevented:** Concurrent overbooking (check-then-insert race on the available-capacity decision) under READ COMMITTED, prevented by `SELECT ... FOR UPDATE` on the `dive_trip` parent row.
 - **Mechanism:** `book_dive_trip` locks the parent `dive_trip` row with `SELECT ... FOR UPDATE`.
 - **Live 2-Session Proof (`trip_id = 10`, 1 of 2 spots taken):**
   1. Session 1 runs `CALL book_dive_trip(10, 4, ...)` → succeeds (`spots remaining = 0`), holds lock.
@@ -98,7 +98,7 @@ Highlight `WITH (security_invoker = true)` on `v_trip_participants`—without it
 - **Collection:** `diving_club.trip_reports` (`10,000` documents, 3 custom indexes + `_id_`).
 - **4 Core Access Patterns:** Full report read by site, species array search, nested sea-condition range filtering, and species/site aggregation.
 - **Why MongoDB Fits:** Aggregate boundary per trip, variable-length arrays (`wildlife_sightings`, `incident_logs`), evolving sensor/observation fields.
-- **What PostgreSQL Would Lose:** 5+ normalized join tables + frequent schema migrations, OR `JSONB` heap/WAL bloat and weaker `$unwind` + `$group` array aggregation ergonomics.
+- **What PostgreSQL Would Lose:** 5+ normalized join tables + frequent schema migrations. PostgreSQL `JSONB` supports nested data, querying, indexing, and aggregation, but MongoDB is selected here for a more natural fit with this project's embedded-array debrief access patterns (`$unwind`/`$group` pipelines and multikey array indexing) while avoiding JSONB heap/WAL bloat in the transactional core.
 
 **Speaker Notes:**
 Compare both relational EAV/multi-table decomposition and `JSONB` against MongoDB's document model cleanly.

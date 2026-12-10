@@ -4,7 +4,7 @@
 
 ## Part 1 — Step-by-Step Live Demo Script (< 5 Minutes, PowerShell)
 
-All commands assume you are in `d:\BDA\projet_BDA\diving-club-capstone` and `advdb-postgres` / `advdb-mongo` are running and populated.
+Run these commands from the project repository root (`diving-club-capstone/`) with `advdb-postgres` and `advdb-mongo` running and populated.
 
 ### Minute 0:00–0:45 — Verify Schema, Views & Materialized View
 ```powershell
@@ -12,23 +12,59 @@ docker exec -i advdb-postgres psql -U student -d diving_club -c "\dt" -c "\dv" -
 ```
 **Point out:** Exactly 12 normalized tables, `v_trip_participants` (`security_invoker = true`), and `mv_monthly_trip_stats` refreshing cleanly across 24 months.
 
-### Minute 0:45–1:30 — Trigger Enforcement & `book_dive_trip` Concurrency Proof
+### Minute 0:45-1:30 — Trigger Enforcement & `book_dive_trip` Concurrency Proof
 First, show the prerequisite trigger rejecting an invalid enrollment (inside a `ROLLBACK` block so data stays clean):
 ```powershell
 "BEGIN; INSERT INTO training_enrollment (enrollment_id, diver_id, target_level_id, instructor_id, start_date, status) VALUES (999, 9, 3, 1, CURRENT_DATE, 'ongoing'); ROLLBACK;" | docker exec -i advdb-postgres psql -U student -d diving_club
 ```
 *(Expected: `ERROR: Enrollment rejected: diver 9 does not have the required prerequisite certificate`.)*
 
-Next, demonstrate **2-session concurrency safety** on `trip_id = 10` (`capacity = 2`, 1 spot left) using two terminals (or run this scripted 2-session proof):
+Next, demonstrate **2-session concurrency safety** on `trip_id = 10` (`capacity = 2`, 1 spot left). **Primary method (recommended): manual two-terminal demonstration** (most reliable for showing the lock/blocking behavior).
+
+```powershell
+# Terminal 1 (hold the transaction open)
+docker exec -it advdb-postgres psql -U student -d diving_club
+# Inside psql:
+# BEGIN;
+# CALL book_dive_trip(10, 4, 'tourist', 4500.00, 'cash');
+# -- do not COMMIT yet (keep this transaction open while Terminal 2 runs)
+```
+
+```powershell
+# Terminal 2 (while Terminal 1 is still open)
+docker exec -it advdb-postgres psql -U student -d diving_club
+# Inside psql:
+# BEGIN;
+# CALL book_dive_trip(10, 6, 'tourist', 4500.00, 'card');
+# -- expected to block on the dive_trip row lock (FOR UPDATE) while Terminal 1 is uncommitted
+```
+
+```sql
+-- Terminal 1 (after you confirm Terminal 2 is blocked): commit now to release the lock
+COMMIT;
+```
+
+After Terminal 1 commits, Terminal 2 should unblock. The expected outcome is `ERROR: Trip ID 10 is full (2 / 2 spots taken).` After seeing that expected error, run `ROLLBACK;` in Terminal 2 to close the failed transaction cleanly.
+
+```sql
+-- Terminal 2 (after the expected over-capacity error): close the failed transaction
+ROLLBACK;
+```
+
+This keeps the demo session clean after the expected rejection (it is not a runtime verification claim unless you execute and observe it).
+
+**Optional alternative (PowerShell `Start-Job`, timing-sensitive):** convenient for a quick scripted run, but startup/scheduling timing can vary by machine. If Session 2 does not block before Session 1 commits, rerun the manual two-terminal demo.
+
 ```powershell
 $j = Start-Job { "BEGIN; CALL book_dive_trip(10, 4, 'tourist', 4500.00, 'cash'); SELECT pg_sleep(3); COMMIT;" | docker exec -i advdb-postgres psql -U student -d diving_club }
 Start-Sleep -Seconds 1
 "BEGIN; CALL book_dive_trip(10, 6, 'tourist', 4500.00, 'card'); COMMIT;" | docker exec -i advdb-postgres psql -U student -d diving_club
 Receive-Job $j -Wait -AutoRemoveJob
-# Clean up demo booking so trip 10 stays ready for re-testing
-docker exec -i advdb-postgres psql -U student -d diving_club -c "DELETE FROM payment WHERE participant_id IN (SELECT participant_id FROM dive_participant WHERE trip_id = 10 AND diver_id = 4); DELETE FROM dive_participant WHERE trip_id = 10 AND diver_id = 4;"
+# Optional cleanup (run intentionally only if you executed the scripted demo above and want to reset trip 10):
+# docker exec -i advdb-postgres psql -U student -d diving_club -c "DELETE FROM payment WHERE participant_id IN (SELECT participant_id FROM dive_participant WHERE trip_id = 10 AND diver_id = 4); DELETE FROM dive_participant WHERE trip_id = 10 AND diver_id = 4;"
 ```
-**Point out:** Session 2 blocks on `SELECT ... FOR UPDATE`, then immediately raises `ERROR: Trip ID 10 is full (2 / 2 spots taken).`
+
+**Point out (expected behavior):** Session 2 is expected to block on `SELECT ... FOR UPDATE`, then fail after Session 1 commits with `ERROR: Trip ID 10 is full (2 / 2 spots taken).` This describes the expected demo outcome; do not present it as runtime evidence unless the demo is actually executed and observed in the target environment. If you intentionally want to reset `trip_id = 10` after a demo run, use the same cleanup DELETE statements manually.
 
 ### Minute 1:30–2:30 — Row-Level Security (RLS) Live Proof
 ```powershell

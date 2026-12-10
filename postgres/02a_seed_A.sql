@@ -60,6 +60,10 @@ VALUES
 
 
 -- 4. DIVER CERTIFICATIONS
+-- Ordered so prerequisite levels exist before higher-level awards.
+-- Added minimal prerequisite rows for divers 3, 5, and 7 to keep the seed
+-- consistent with certification progression validation (P2 requires valid P1,
+-- P3 requires valid P2).
 INSERT INTO diver_certification (
     diver_cert_id, diver_id, level_id,
     date_obtained, expiration_date,
@@ -68,12 +72,16 @@ INSERT INTO diver_certification (
 VALUES
 (1, 1, 1, '2024-05-10', NULL, 'valid', 'CERT-001'),
 (2, 2, 1, '2024-06-15', NULL, 'valid', 'CERT-002'),
-(3, 3, 2, '2023-07-20', NULL, 'valid', 'CERT-003'),
 (4, 4, 1, '2024-08-05', NULL, 'valid', 'CERT-004'),
-(5, 5, 3, '2022-09-12', NULL, 'valid', 'CERT-005'),
 (6, 6, 1, '2023-04-18', '2025-04-18', 'expired', 'CERT-006'),
+(8, 8, 1, '2024-02-14', NULL, 'valid', 'CERT-008'),
+(9, 3, 1, '2022-06-01', NULL, 'valid', 'CERT-009'),
+(10, 5, 1, '2021-01-10', NULL, 'valid', 'CERT-010'),
+(11, 5, 2, '2021-09-12', NULL, 'valid', 'CERT-011'),
+(12, 7, 1, '2022-11-01', NULL, 'valid', 'CERT-012'),
+(3, 3, 2, '2023-07-20', NULL, 'valid', 'CERT-003'),
 (7, 7, 2, '2023-11-22', NULL, 'valid', 'CERT-007'),
-(8, 8, 1, '2024-02-14', NULL, 'valid', 'CERT-008');
+(5, 5, 3, '2022-09-12', NULL, 'valid', 'CERT-005');
 
 
 -- 5. TRAINING ENROLLMENTS

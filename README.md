@@ -54,9 +54,9 @@ diving-club-capstone/
 - **Why Table Inheritance Was Intentionally Excluded:** Although `diver` and `instructor` are both people in the club, PostgreSQL table inheritance does not propagate `PRIMARY KEY`, `UNIQUE`, or `FOREIGN KEY` constraints from parent to child tables, which weakens referential integrity across bookings, certifications, and trip leadership. Using normalized 3NF tables with explicit `CHECK` constraints (`client_type IN ('tourist', 'member')`, `instructor_level IN ('M1', 'M2')`) preserves strict PK/FK integrity and cleaner joins.
 
 ### 3.2 PL/pgSQL Logic & Concurrency Control
-- **Functions:** `check_training_prerequisite(INTEGER, INTEGER)`, `get_trip_stats(INTEGER)`, `trg_check_training_prerequisite()`, `fn_validate_equipment_loan()`, `fn_validate_participant_buddy()`.
-- **Triggers:** `before_training_enrollment_check`, `trg_validate_equipment_loan`, `trg_validate_participant_buddy`.
-- **Stored Procedure (`book_dive_trip`):** Uses `SELECT ... FOR UPDATE` on `dive_trip` to serialize concurrent bookings on the same trip, preventing lost-update/write-skew overbooking before inserting into `dive_participant` and `payment`.
+- **Functions:** `check_training_prerequisite(INTEGER, INTEGER)`, `get_trip_stats(INTEGER)`, `trg_check_training_prerequisite()`, `fn_validate_certification_level_prerequisite()`, `fn_validate_diver_certification_prerequisite()`, `fn_validate_equipment_loan()`, `fn_validate_participant_buddy()`, `fn_validate_dive_trip_training_depth()`, `fn_validate_certification_level_max_depth_update()`.
+- **Triggers:** `before_training_enrollment_check`, `trg_validate_certification_level_prerequisite`, `trg_validate_diver_certification_prerequisite`, `trg_validate_equipment_loan`, `trg_validate_participant_buddy`, `trg_validate_dive_trip_training_depth`, `trg_validate_certification_level_max_depth_update`.
+- **Stored Procedure (`book_dive_trip`):** Concurrent overbooking (check-then-insert race on the available-capacity decision) under READ COMMITTED, prevented by SELECT ... FOR UPDATE on the dive_trip parent row. Inserts into `dive_participant` and `payment` atomically after the capacity/eligibility checks.
 
 ### 3.3 Views, Roles, and Row-Level Security (RLS)
 - **Views:** `v_trip_participants` (`WITH (security_invoker = true)`) and materialized view `mv_monthly_trip_stats`.
@@ -79,7 +79,7 @@ diving-club-capstone/
 
 ## 5. Component C — Performance & Tuning Summary
 
-Executed on PostgreSQL 18 (`10,000` divers, `20,000` trips, `1,100,015` participants, `1,100,015` payments). Full plans and storage trade-offs are in [docs/performance_report.md](docs/performance_report.md).
+Documented project-run figures on PostgreSQL 18 (`10,000` divers, `20,000` trips, `1,100,015` participants, `1,100,015` payments). Raw execution evidence is not stored separately in the repository; full plans and storage trade-offs are summarized in [docs/performance_report.md](docs/performance_report.md).
 
 | Query | Before Index | After Index | Speedup |
 |---|---|---|---:|
@@ -91,9 +91,23 @@ Executed on PostgreSQL 18 (`10,000` divers, `20,000` trips, `1,100,015` particip
 
 ## 6. Clean End-to-End Execution (PowerShell / Windows)
 
-All commands run from the repository root (`diving-club-capstone/`) against the running standard course containers `advdb-postgres` and `advdb-mongo`.
+All project commands below run from the repository root (`diving-club-capstone/`) against the standard course lab containers `advdb-postgres` and `advdb-mongo`.
 
-### 6.1 PostgreSQL Clean Rebuild (Components A + C)
+### 6.1 Standard Lab Clean Rebuild (Docker Compose)
+
+This project is designed for the **standard course Docker lab** (official Docker Compose configuration provided by the course). This repository does **not** include a Docker Compose file, and the exact Compose file location was not verifiable from this repository alone. Run the Compose commands from the directory containing the official course Docker Compose configuration.
+
+```powershell
+# Run in the directory containing the official course Docker Compose configuration
+docker compose down -v
+docker compose up -d
+```
+
+**Warning:** `docker compose down -v` removes Docker volumes and therefore deletes existing PostgreSQL/MongoDB data in that lab environment. Use it only when you intentionally want a clean rebuild.
+
+After the containers are up, return to the repository root (`diving-club-capstone/`) and run the project scripts below.
+
+### 6.2 PostgreSQL Clean Rebuild (Components A + C)
 
 ```powershell
 # 1. Recreate the diving_club database cleanly
@@ -119,7 +133,15 @@ foreach ($s in $scripts) {
 }
 ```
 
-### 6.2 Concurrency Test (`book_dive_trip` `SELECT ... FOR UPDATE`)
+**Notes:**
+- `05a_perf_volume_and_before.sql` and `05b_perf_after.sql` are the Component C bulk-load and performance-measurement scripts (large dataset). Run them after the Component A scripts when you want the full performance study.
+- `mv_monthly_trip_stats` is created in `04a_views_roles_A.sql` before the bulk load in `05a`. After running `05a`/`05b`, refresh it before demoing or reporting monthly statistics:
+
+```powershell
+docker exec -i advdb-postgres psql -U student -d diving_club -c "REFRESH MATERIALIZED VIEW mv_monthly_trip_stats;"
+```
+
+### 6.3 Concurrency Test (`book_dive_trip` `SELECT ... FOR UPDATE`)
 
 Run on a freshly seeded database (after `04b_rls_concurrency_B.sql`). Trip `10` has `capacity = 2` with `1` confirmed participant (`1` spot remaining). Open **two** PowerShell terminals:
 
@@ -144,7 +166,7 @@ docker exec -it advdb-postgres psql -U student -d diving_club
 # ROLLBACK;
 ```
 
-### 6.3 MongoDB Seed & Queries (Component B)
+### 6.4 MongoDB Seed & Queries (Component B)
 
 ```powershell
 Get-Content .\mongo\01_seed_trip_reports.js | docker exec -i advdb-mongo sh -c 'mongosh -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --quiet diving_club'

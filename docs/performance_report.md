@@ -1,9 +1,10 @@
 # Component C — PostgreSQL Performance & Tuning Report
 
-This report documents the real `EXPLAIN (ANALYZE, BUFFERS)` benchmark executed on PostgreSQL 18 (`advdb-postgres`, database `diving_club`) before and after adding targeted GIN and composite B-tree indexes.
+This report documents the Component C `EXPLAIN (ANALYZE, BUFFERS)` performance study for PostgreSQL 18 (`advdb-postgres`, database `diving_club`) before and after adding targeted GIN and composite B-tree indexes.
 
-- **Before-index script:** [05a_perf_volume_and_before.sql](../postgres/05a_perf_volume_and_before.sql)
-- **After-index script:** [05b_perf_after.sql](../postgres/05b_perf_after.sql)
+- **Before-index script (scripted `EXPLAIN (ANALYZE, BUFFERS)` commands):** [05a_perf_volume_and_before.sql](../postgres/05a_perf_volume_and_before.sql)
+- **After-index script (scripted `EXPLAIN (ANALYZE, BUFFERS)` commands):** [05b_perf_after.sql](../postgres/05b_perf_after.sql)
+- **Evidence note:** The tables below summarize benchmark metrics recorded for this project run (execution times, buffer counts, and plan highlights). Raw `EXPLAIN (ANALYZE, BUFFERS)` output text is not stored as a separate artifact in this repository; rerun `05a`/`05b` on the standard lab environment to reproduce and capture full plans.
 
 ---
 
@@ -19,6 +20,12 @@ All hand-written seed records from `02a_seed_A.sql` and `02b_seed_B.sql` were pr
 | `payment` | Main event table (tuned) | 1,100,015 |
 
 Both scripts ran `VACUUM ANALYZE` and `CHECKPOINT` before measurements so planner statistics and the Visibility Map were up to date and bulk-write dirty buffers did not skew read timings.
+
+**Materialized view note:** `mv_monthly_trip_stats` (created in `04a_views_roles_A.sql`) is not refreshed by `05a`/`05b`. After the bulk load, refresh it before using it for monthly statistics:
+
+```sql
+REFRESH MATERIALIZED VIEW mv_monthly_trip_stats;
+```
 
 ---
 
@@ -44,7 +51,7 @@ Both scripts ran `VACUUM ANALYZE` and `CHECKPOINT` before measurements so planne
 
 ---
 
-## 4. Captured Execution Plan Highlights
+## 4. Reported Execution Plan Highlights
 
 ### Query 1 — GIN Index on `dive_participant.tags`
 - **Before:** `Parallel Seq Scan on dive_participant` scanned all 1,100,015 rows (365,938 removed per worker across 3 processes) in **516.004 ms**.

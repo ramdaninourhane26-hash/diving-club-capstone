@@ -11,10 +11,10 @@ database.trip_reports.drop();
 
 const sites = [
   { site_id: 1, name: "Baie de Collo",     difficulty: "easy",     max_depth: 18 },
-  { site_id: 2, name: "R?cif de Stora",    difficulty: "moderate", max_depth: 25 },
+  { site_id: 2, name: "Récif de Stora",    difficulty: "moderate", max_depth: 25 },
   { site_id: 3, name: "Grotte de Jijel",   difficulty: "advanced", max_depth: 35 },
-  { site_id: 4, name: "?pave d'El Kala",  difficulty: "advanced", max_depth: 42 },
-  { site_id: 5, name: "Cap Carbon B?ja?a", difficulty: "moderate", max_depth: 30 },
+  { site_id: 4, name: "Épave d'El Kala",   difficulty: "advanced", max_depth: 42 },
+  { site_id: 5, name: "Cap Carbon Béjaïa", difficulty: "moderate", max_depth: 30 },
   { site_id: 6, name: "Crique de Tipaza",  difficulty: "easy",     max_depth: 12 }
 ];
 

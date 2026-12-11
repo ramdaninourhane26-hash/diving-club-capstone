@@ -54,9 +54,9 @@ diving-club-capstone/
 - **Why Table Inheritance Was Intentionally Excluded:** Although `diver` and `instructor` are both people in the club, PostgreSQL table inheritance does not propagate `PRIMARY KEY`, `UNIQUE`, or `FOREIGN KEY` constraints from parent to child tables, which weakens referential integrity across bookings, certifications, and trip leadership. Using normalized 3NF tables with explicit `CHECK` constraints (`client_type IN ('tourist', 'member')`, `instructor_level IN ('M1', 'M2')`) preserves strict PK/FK integrity and cleaner joins.
 
 ### 3.2 PL/pgSQL Logic & Concurrency Control
-- **Functions:** `check_training_prerequisite(INTEGER, INTEGER)`, `get_trip_stats(INTEGER)`, `trg_check_training_prerequisite()`, `fn_validate_certification_level_prerequisite()`, `fn_validate_diver_certification_prerequisite()`, `fn_validate_equipment_loan()`, `fn_validate_participant_buddy()`, `fn_validate_dive_trip_training_depth()`, `fn_validate_certification_level_max_depth_update()`.
-- **Triggers:** `before_training_enrollment_check`, `trg_validate_certification_level_prerequisite`, `trg_validate_diver_certification_prerequisite`, `trg_validate_equipment_loan`, `trg_validate_participant_buddy`, `trg_validate_dive_trip_training_depth`, `trg_validate_certification_level_max_depth_update`.
-- **Stored Procedure (`book_dive_trip`):** Concurrent overbooking (check-then-insert race on the available-capacity decision) under READ COMMITTED, prevented by SELECT ... FOR UPDATE on the dive_trip parent row. Inserts into `dive_participant` and `payment` atomically after the capacity/eligibility checks.
+- **Functions:** `check_training_prerequisite(INTEGER, INTEGER)`, `get_trip_stats(INTEGER)`, `trg_check_training_prerequisite()`, `fn_validate_certification_level_prerequisite()`, `fn_validate_diver_certification_prerequisite()`, `fn_validate_equipment_loan()`, `fn_validate_participant_buddy()`, `fn_validate_dive_trip_training_depth()`, `fn_validate_certification_level_max_depth_update()`, `fn_validate_dive_site_max_depth_update()`.
+- **Triggers:** `before_training_enrollment_check`, `trg_validate_certification_level_prerequisite`, `trg_validate_diver_certification_prerequisite`, `trg_validate_equipment_loan`, `trg_validate_participant_buddy`, `trg_validate_dive_trip_training_depth`, `trg_validate_certification_level_max_depth_update`, `trg_validate_dive_site_max_depth_update`.
+- **Stored Procedure (`book_dive_trip`):** Prevents **Write-Skew / Concurrent Overbooking** (check-then-insert race on available trip capacity) under `READ COMMITTED` by locking the parent `dive_trip` row with `SELECT ... FOR UPDATE`, then inserting into `dive_participant` and `payment` atomically after capacity and eligibility checks.
 
 ### 3.3 Views, Roles, and Row-Level Security (RLS)
 - **Views:** `v_trip_participants` (`WITH (security_invoker = true)`) and materialized view `mv_monthly_trip_stats`.
@@ -79,13 +79,13 @@ diving-club-capstone/
 
 ## 5. Component C — Performance & Tuning Summary
 
-Documented project-run figures on PostgreSQL 18 (`10,000` divers, `20,000` trips, `1,100,015` participants, `1,100,015` payments). Raw execution evidence is not stored separately in the repository; full plans and storage trade-offs are summarized in [docs/performance_report.md](docs/performance_report.md).
+Live-verified on PostgreSQL 18 (`10,000` divers, `20,000` trips, `1,100,015` participants, `1,100,015` payments). Full raw `EXPLAIN (ANALYZE, BUFFERS)` plans and storage trade-offs are stored in [docs/performance_report.md](docs/performance_report.md).
 
 | Query | Before Index | After Index | Speedup |
 |---|---|---|---:|
-| Q1: `dive_participant.tags @> ARRAY['full_rental', 'bapteme']` | `516.004 ms` (`Parallel Seq Scan`) | `59.613 ms` (`Bitmap Index Scan` on `idx_participant_tags_gin`) | **8.66x** |
-| Q2: Open trips in date range + participant count | `425.444 ms` (`Hash Right Join` + `Seq Scan`) | `10.352 ms` (`Bitmap Index Scan` + `Index Only Scan`, `Heap Fetches: 0`) | **41.10x** |
-| Q3: Pending payments ordered by `payment_date DESC` | `139.738 ms` (`Parallel Seq Scan` + `Sort`) | `12.068 ms` (`Index Scan` on `idx_payment_status_date`, no Sort) | **11.58x** |
+| Q1: `dive_participant.tags @> ARRAY['full_rental', 'bapteme']` | `299.509 ms` (`Parallel Seq Scan`) | `50.231 ms` (`Bitmap Index Scan` on `idx_participant_tags_gin`) | **5.96x** |
+| Q2: Open trips in date range + participant count | `392.255 ms` (`Hash Right Join` + `Seq Scan`) | `10.061 ms` (`Bitmap Index Scan` + `Index Only Scan`, `Heap Fetches: 0`) | **38.99x** |
+| Q3: Pending payments ordered by `payment_date DESC` | `113.867 ms` (`Parallel Seq Scan` + `Sort`) | `8.604 ms` (`Index Scan` on `idx_payment_status_date`, no Sort) | **13.23x** |
 
 ---
 

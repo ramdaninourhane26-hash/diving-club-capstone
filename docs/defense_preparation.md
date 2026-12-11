@@ -1,9 +1,8 @@
 # Defense Preparation — Diving Club Capstone
 
 **Project:** Diving Club Management System (Polyglot Persistence)
-**Course:** Advanced Databases (UEF11) — Universite Constantine 2
-**Scope:** Defense Q&A based on the actual repository implementation (static inspection of code/docs).
-**Note:** This document is for preparation only. Runtime outcomes are described as expected behavior unless actually executed in a live environment.
+**Course:** Advanced Databases (UEF11) — Université Constantine 2
+**Scope:** Defense Q&A verified against the repository implementation and live execution on `advdb-postgres` (`diving_club_verify`) and `advdb-mongo`.
 
 ---
 
@@ -69,7 +68,7 @@
 - `diver_certification` UNIQUE (`diver_id`,`level_id`,`date_obtained`) and UNIQUE `certificate_ref`.
 - `training_test.score` CHECK 0..100; result CHECK (`passed`/`failed`).
 - `dive_site` UNIQUE name; GPS bounds CHECK; depth/difficulty CHECK.
-- `dive_trip` CHECK enforces `exploration` vs `training` rules; trigger enforces training `planned_max_depth <= certification_level.configured_max_depth` (direct INSERT/UPDATE protection).
+- `dive_trip` CHECK enforces `exploration` (`<= 12m`) vs `training` rules; DB triggers enforce `planned_max_depth <= dive_site.site_max_depth` for all trips, `planned_max_depth <= certification_level.configured_max_depth` for training trips, and prevent lowering site or level max depths below existing trips.
 - `dive_participant` UNIQUE (`trip_id`,`diver_id`) and CHECK prevents self-buddy.
 - `equipment` UNIQUE serial; inspection date CHECK.
 - `equipment_loan` status CHECK and date CHECK.
@@ -131,20 +130,28 @@
   - Returns `trip_id` and `participant_count`.
   - Counts distinct divers in `dive_participant` for that trip.
 
-**Also present:** trigger/validation functions (`trg_check_training_prerequisite`, `fn_validate_certification_level_prerequisite`, `fn_validate_diver_certification_prerequisite`, `fn_validate_equipment_loan`, `fn_validate_participant_buddy`, `fn_validate_dive_trip_training_depth`, `fn_validate_certification_level_max_depth_update`).
+**Also present:** trigger/validation functions (`trg_check_training_prerequisite`, `fn_validate_certification_level_prerequisite`, `fn_validate_diver_certification_prerequisite`, `fn_validate_equipment_loan`, `fn_validate_participant_buddy`, `fn_validate_dive_trip_training_depth`, `fn_validate_certification_level_max_depth_update`, `fn_validate_dive_site_max_depth_update`).
 
 ### Q10. Explain the triggers and what they prevent.
-**Actual triggers:**
-- `before_training_enrollment_check` on `training_enrollment` (BEFORE INSERT/UPDATE)
-  - Calls `check_training_prerequisite`.
-  - Prevents enrolling without required prerequisite certification.
-- `trg_validate_equipment_loan` on `equipment_loan` (BEFORE INSERT/UPDATE)
-  - Blocks loan if equipment is not `good`, inspection expired, or another active loan exists.
-  - Also locks equipment row (`FOR UPDATE`) during validation.
-- `trg_validate_participant_buddy` on `dive_participant` (BEFORE INSERT/UPDATE)
-  - Ensures buddy (if set) is already confirmed/attended on the same trip.
+**Actual triggers (8 total across `03a_logic_A.sql` and `03b_logic_B.sql`):**
+- `before_training_enrollment_check` on `training_enrollment` (`BEFORE INSERT OR UPDATE`)
+  - Calls `check_training_prerequisite`; blocks enrollment without a valid, non-expired prerequisite certification.
+- `trg_validate_certification_level_prerequisite` on `certification_level` (`BEFORE INSERT OR UPDATE`)
+  - Enforces exact CMAS progression (`P1` none, `P2 -> P1`, `P3 -> P2`) and rejects self-references or mismatched mappings.
+- `trg_validate_diver_certification_prerequisite` on `diver_certification` (`BEFORE INSERT OR UPDATE`)
+  - Prevents awarding `P2`/`P3` without a valid prerequisite held by the same diver, and blocks invalidating a prerequisite while a dependent higher-level certification remains valid.
+- `trg_validate_equipment_loan` on `equipment_loan` (`BEFORE INSERT OR UPDATE`)
+  - Locks the `equipment` row (`FOR UPDATE`) and blocks the loan if condition is not `good`, inspection is expired, or another active loan exists.
+- `trg_validate_participant_buddy` on `dive_participant` (`BEFORE INSERT OR UPDATE`)
+  - Ensures an assigned buddy is already `confirmed` or `attended` on the same trip.
+- `trg_validate_dive_trip_training_depth` on `dive_trip` (`BEFORE INSERT OR UPDATE`)
+  - Enforces at DB level that all trips satisfy `planned_max_depth <= dive_site.site_max_depth` and training trips also satisfy `planned_max_depth <= certification_level.configured_max_depth`.
+- `trg_validate_certification_level_max_depth_update` on `certification_level` (`BEFORE UPDATE OF configured_max_depth`)
+  - Prevents lowering a level's `configured_max_depth` below existing training trips referencing that level.
+- `trg_validate_dive_site_max_depth_update` on `dive_site` (`BEFORE UPDATE OF site_max_depth`)
+  - Prevents lowering a site's `site_max_depth` below existing trips planned at that site.
 
-**Simple language:** Triggers are automatic guards that stop bad data before it is saved.
+**Simple language:** Triggers are automatic guards that stop invalid certification progressions, unsafe depths, expired equipment loans, or missing buddies before data is saved.
 
 ### Q11. Explain `book_dive_trip` step by step.
 **Procedure:** `book_dive_trip(...)` in `03b_logic_B.sql`.
@@ -161,7 +168,7 @@
 **Simple language:** It locks the trip, checks all rules, then creates the booking and payment together.
 
 ### Q12. What concurrency anomaly does the project prevent?
-**Short answer:** Concurrent overbooking (check-then-insert race on the available-capacity decision) under READ COMMITTED, prevented by `SELECT ... FOR UPDATE` on the `dive_trip` parent row.
+**Short answer:** **Write-Skew / Concurrent Overbooking** (check-then-insert race on available trip capacity) under `READ COMMITTED`, prevented by `SELECT ... FOR UPDATE` on the `dive_trip` parent row.
 
 **Problem scenario (trip 10 example):**
 - Capacity = 2, current confirmed = 1.
@@ -223,8 +230,8 @@
 **Short answer:** Because the report is usually consumed as one complete aggregate.
 
 **Trade-off:**
-- In SQL normalized form, one report would need multiple joins across child tables.
-- In PostgreSQL JSONB, possible but less natural for this project’s Mongo aggregation/index demo and mixes flexible blobs into transactional core.
+- In SQL normalized form, one report would require 5+ joined child tables and schema migrations as observations evolve.
+- PostgreSQL does support `JSONB` with GIN indexing and JSON path queries, so storing reports in `JSONB` is technically possible; however, MongoDB is chosen for cleaner schema evolution, native `$unwind`/`$group` array aggregation ergonomics, and workload isolation (keeping large semi-structured debrief blobs out of the ACID transactional heap/WAL).
 
 ### Q18. Explain the seed volume and structure.
 **Seed script:** `mongo/01_seed_trip_reports.js`
@@ -257,14 +264,14 @@
 **Short answer:** This is intentional and documented.
 
 **Actual seed behavior:**
-- For reports 1-10: `trip_id` values `1?10` are reused and canonical PostgreSQL trip metadata is mapped (trip ID, site, instructor, date/time, trip type). The debrief/report content for those reports remains synthetic.
-- For reports 11-10000: `trip_id = 1000 + report_id` (synthetic historical IDs, i.e. `1011?11000`), with synthetic report content.
+- For reports 1–10: `trip_id` values `1–10` are reused and canonical PostgreSQL trip metadata is mapped (`trip_id`, `site`, `instructor`, `trip_date`, `trip_type`). The debrief/report content for those reports remains synthetic.
+- For reports 11–10000: `trip_id = 1000 + report_id` (synthetic historical IDs, i.e., `1011–11000`), with synthetic report content.
 
 **Traceability rule:**
-- Canonical cross-database IDs: `site.site_id`, `instructor.instructor_id`, `participants_summary.diver_id`.
-- `trip_id` 1?10 provide identifier/metadata traceability to the 10 seeded PostgreSQL trips; synthetic trip IDs are not enforced by DB foreign keys and do not correspond to PostgreSQL `dive_trip` rows.
+- Canonical cross-database IDs: `site.site_id` (`1–6`), `instructor.instructor_id` (`1–5`), `participants_summary.diver_id` (`1–20`).
+- `trip_id` `1–10` provide identifier/metadata traceability to the 10 seeded PostgreSQL trips; synthetic trip IDs (`1011–11000`) are not enforced by DB foreign keys and do not correspond to PostgreSQL `dive_trip` rows.
 
-**Simple language:** We reused real IDs and canonical metadata for the first 10 trip reports, but the report details are simulated; reports 11?10000 use synthetic trip IDs to reach 10,000 documents.
+**Simple language:** We reused real IDs and canonical metadata for the first 10 trip reports, while reports 11–10000 use synthetic trip IDs (`1011–11000`) to reach 10,000 documents.
 
 
 ### Q23. Why 1,100,015 participants and 1,100,015 payments?
@@ -294,13 +301,13 @@
 - `idx_participant_trip_status` on `dive_participant(trip_id, booking_status)` (Q2).
 - `idx_payment_status_date` on `payment(payment_status, payment_date DESC)` (Q3).
 
-### Q26. Explain the before/after performance results (reported).
-**Reported metrics (from project docs/scripts context):**
-- Q1: 516.004 ms -> 59.613 ms (8.66x faster)
-- Q2: 425.444 ms -> 10.352 ms (41.10x faster)
-- Q3: 139.738 ms -> 12.068 ms (11.58x faster)
+### Q26. Explain the before/after performance results (measured).
+**Measured metrics (`diving_club_verify`, 1.1M participants & payments):**
+- Q1: `299.509 ms` → `50.231 ms` (**5.96x** faster; buffers `16,953` → `2,269`)
+- Q2: `392.255 ms` → `10.061 ms` (**38.99x** faster; `Index Only Scan`, `Heap Fetches: 0`; buffers `16,892` → `923`)
+- Q3: `113.867 ms` → `8.604 ms` (**13.23x** faster; `Index Scan`, zero `Sort`; buffers `9,318` → `3,148`)
 
-**Important honesty note:** These are documented project metrics; raw EXPLAIN output files are not stored in the repository. Treat as reported/script-reproducible unless re-executed and captured.
+**Evidence note:** Full raw `EXPLAIN (ANALYZE, BUFFERS)` plans and sizes are stored in `docs/performance_report.md`.
 
 ### Q27. What are indexing trade-offs?
 **Short answer:** Faster reads, slower/heavier writes, and more storage.
@@ -328,9 +335,8 @@ MongoDB is not the best fit for strict relational integrity, multi-table transac
 
 ### Q31. What are the main limitations?
 - No automatic cross-database synchronization mechanism (manual/app-level traceability).
-- Synthetic historical Mongo trip IDs are not DB-linked to PostgreSQL.
-- Performance metrics are documented but raw EXPLAIN output artifacts are not stored in repo.
-- Some runtime validations (Docker/DB execution) depend on the lab environment.
+- Synthetic historical Mongo trip IDs (`1011–11000`) are not DB-linked to PostgreSQL.
+- Runtime validations depend on the standard course Docker lab environment.
 
 ### Q32. What would you improve next?
 - Add a sync/outbox/CDC mechanism for PostgreSQL->MongoDB.

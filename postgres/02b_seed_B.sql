@@ -22,10 +22,10 @@ INSERT INTO dive_trip (trip_id, site_id, instructor_id, trip_date, trip_type, ta
 (3,  6, 1, '2026-07-05 10:00:00', 'exploration', NULL,  8, 6, 'open'),
 (4,  1, 3, '2026-07-12 09:00:00', 'exploration', NULL, 12, 5, 'open'),
 
--- Training trips (target_level_id: 1=P1, 2=P2, 3=P3)
+-- Training trips (target_level_id: 1=P1, 2=P2, 3=P3; planned_max_depth <= site_max_depth & level max)
 (5,  1, 2, '2026-06-18 08:30:00', 'training', 1, 18, 6, 'completed'),
-(6,  2, 3, '2026-06-22 08:30:00', 'training', 2, 28, 5, 'completed'),
-(7,  3, 4, '2026-07-01 08:00:00', 'training', 3, 38, 4, 'open'),
+(6,  2, 3, '2026-06-22 08:30:00', 'training', 2, 25, 5, 'completed'),
+(7,  3, 4, '2026-07-01 08:00:00', 'training', 3, 35, 4, 'open'),
 (8,  5, 4, '2026-07-15 08:30:00', 'training', 2, 30, 6, 'open'),
 (9,  4, 4, '2026-07-20 08:00:00', 'training', 3, 40, 4, 'planned'),
 

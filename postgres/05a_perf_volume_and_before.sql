@@ -38,14 +38,19 @@ SELECT
     CASE WHEN g % 25 = 0 THEN 'inactive' ELSE 'active' END
 FROM generate_series(1, 9980) AS g;
 
--- 2b. Dive trips (IDs 11..20000, respecting chk_trip_type_rules)
+-- 2b. Dive trips (IDs 11..20000, respecting chk_trip_type_rules and site_max_depth)
 INSERT INTO dive_trip (
     trip_id, site_id, instructor_id, trip_date,
     trip_type, target_level_id, planned_max_depth, capacity, status
 )
 SELECT
     10 + g,
-    1 + (g % 6),
+    CASE
+        WHEN g % 3 <> 0 THEN 1 + (g % 6)
+        WHEN (1 + (g % 3)) = 1 THEN 1 + (g % 5)                 -- sites 1..5 (site_max_depth >= 18)
+        WHEN (1 + (g % 3)) = 2 THEN (ARRAY[2, 3, 4, 5])[1 + (g % 4)] -- sites >= 25m
+        ELSE (ARRAY[3, 4])[1 + (g % 2)]                          -- sites >= 35m
+    END,
     1 + (g % 5),
     TIMESTAMP '2025-01-01 08:00:00'
         + ((g % 730) * INTERVAL '1 day')
@@ -55,8 +60,8 @@ SELECT
     CASE
         WHEN g % 3 <> 0 THEN 6 + (g % 7)
         WHEN (1 + (g % 3)) = 1 THEN 18
-        WHEN (1 + (g % 3)) = 2 THEN 28
-        ELSE 38
+        WHEN (1 + (g % 3)) = 2 THEN 25
+        ELSE 35
     END,
     60 + (g % 20),
     CASE

@@ -54,8 +54,11 @@ Be ready for the classic oral question on inheritance—explicitly mention const
 ## Slide 5: Business Logic in PL/pgSQL
 **Visual:** Code-flow cards for triggers + `book_dive_trip()`.
 - **Functions:** `check_training_prerequisite(diver_id, level_id)` and `get_trip_stats(trip_id)`.
-- **3 Triggers (`BEFORE INSERT OR UPDATE`):**
+- **8 Triggers (`BEFORE INSERT OR UPDATE` / `BEFORE UPDATE`):**
   - `before_training_enrollment_check`: enforces valid, non-expired CMAS prerequisites.
+  - `trg_validate_certification_level_prerequisite`: enforces exact `P1` / `P2->P1` / `P3->P2` progression.
+  - `trg_validate_diver_certification_prerequisite`: blocks `P2`/`P3` awards without valid prerequisite and blocks invalidating an active prerequisite.
+  - `trg_validate_dive_trip_training_depth`, `trg_validate_certification_level_max_depth_update` & `trg_validate_dive_site_max_depth_update`: enforce `planned_max_depth <= site_max_depth` and `<= configured_max_depth`.
   - `trg_validate_equipment_loan`: locks equipment (`FOR UPDATE`), checks `'good'` condition, valid inspection, and no active overlap (plus partial unique index `uq_equipment_active_loan`).
   - `trg_validate_participant_buddy`: ensures buddy is booked (`confirmed`/`attended`) on the same trip.
 - **Procedure (`book_dive_trip`):** Atomic booking + 1:1 `'pending'` payment creation.
@@ -67,7 +70,7 @@ Explain that rules live inside the database layer so no application client can b
 
 ## Slide 6: Concurrency Safety (`SELECT ... FOR UPDATE`)
 **Visual:** Two-timeline sequence diagram (`Session 1` vs `Session 2` on `trip_id = 10`, `capacity = 2`).
-- **Anomaly Prevented:** Concurrent overbooking (check-then-insert race on the available-capacity decision) under READ COMMITTED, prevented by `SELECT ... FOR UPDATE` on the `dive_trip` parent row.
+- **Anomaly Prevented:** **Write-Skew / Concurrent Overbooking** (check-then-insert race on available trip capacity) under `READ COMMITTED`, prevented by `SELECT ... FOR UPDATE` on the `dive_trip` parent row.
 - **Mechanism:** `book_dive_trip` locks the parent `dive_trip` row with `SELECT ... FOR UPDATE`.
 - **Live 2-Session Proof (`trip_id = 10`, 1 of 2 spots taken):**
   1. Session 1 runs `CALL book_dive_trip(10, 4, ...)` → succeeds (`spots remaining = 0`), holds lock.
@@ -111,7 +114,7 @@ Compare both relational EAV/multi-table decomposition and `JSONB` against MongoD
 - **Q2 (`wildlife_sightings.species`):** Multikey index lookup for *Caretta caretta (Sea Turtle)*.
 - **Q3 (`visibility_m >= 15`, `water_temperature_c` 20–27):** Compound index range filter.
 - **Q4 (`incident_logs.0 $exists: true`):** Found **1,250** reports with logged incidents.
-- **Q5 (Aggregation Pipeline):** `$unwind` → `$group` → `$sort` → `$limit` → `$project` (top pair: *Grotte de Jijel* / *Grouper*, `668` sightings, `3,340` individuals, `18.9m` avg depth).
+- **Q5 (Aggregation Pipeline):** `$unwind` → `$group` → `$sort` → `$limit` → `$project` (top pair: *Crique de Tipaza* / *Diplodus sargus (White Seabream)*, `668` sightings, `3,340` individuals, `8m` avg depth).
 
 **Speaker Notes:**
 Note how Q1–Q3 exercise the 3 custom indexes directly, while Q5 demonstrates multi-stage array unwinding and grouping.
@@ -122,28 +125,28 @@ Note how Q1–Q3 exercise the 3 custom indexes directly, while Q5 demonstrates m
 **Visual:** Volume bar chart (`10k` divers, `20k` trips, `1.1M` participants, `1.1M` payments) + Seq Scan flame/cost callout.
 - **Realistic Scale (`05a_perf_volume_and_before.sql`):** `10,000` divers, `20,000` trips, **`1,100,015`** `dive_participant` rows, **`1,100,015`** `payment` rows (`VACUUM ANALYZE` + `CHECKPOINT`).
 - **Baseline (Un-indexed) Plans:**
-  - **Q1 (`tags @> ...`):** `Parallel Seq Scan` → **516.004 ms** (`16,953` buffers).
-  - **Q2 (Open trips + count):** `Hash Right Join` + `Seq Scan` on both tables → **425.444 ms** (`16,892` buffers).
-  - **Q3 (Pending payments sorted):** `Parallel Seq Scan` + `Sort` → **139.738 ms** (`9,318` buffers).
+  - **Q1 (`tags @> ...`):** `Parallel Seq Scan` → **299.509 ms** (`16,953` buffers).
+  - **Q2 (Open trips + count):** `Hash Right Join` + `Seq Scan` on both tables → **392.255 ms** (`16,892` buffers).
+  - **Q3 (Pending payments sorted):** `Parallel Seq Scan` + `Sort` → **113.867 ms** (`9,318` buffers).
 
 **Speaker Notes:**
-Explain why we scaled beyond 100k to 1.1M rows: on modern SSD/RAM, smaller tables finish too fast in cache; 1.1M rows makes full table scans clearly visible (> 130–500 ms).
+Explain why we scaled beyond 100k to 1.1M rows: on modern SSD/RAM, smaller tables finish too fast in cache; 1.1M rows makes full table scans clearly visible (> 110–390 ms).
 
 ---
 
 ## Slide 11: Indexing Strategy & Before/After Speedup
-**Visual:** Side-by-side Before/After latency chart (`516 -> 59.6 ms`, `425.4 -> 10.4 ms`, `139.7 -> 12.1 ms`).
+**Visual:** Side-by-side Before/After latency chart (`299.5 -> 50.2 ms`, `392.3 -> 10.1 ms`, `113.9 -> 8.6 ms`).
 
 | Query | Index Added | Before | After | Speedup |
 |---|---|---:|---:|---:|
-| **Q1: Tag containment (`@>`)** | `idx_participant_tags_gin` (`GIN`) | 516.004 ms | 59.613 ms | **8.66x** |
-| **Q2: Open trips + counts** | `idx_dive_trip_status_date` + `idx_participant_trip_status` (`B-tree`) | 425.444 ms | 10.352 ms | **41.10x** |
-| **Q3: Pending payments `DESC`** | `idx_payment_status_date` (`B-tree`) | 139.738 ms | 12.068 ms | **11.58x** |
+| **Q1: Tag containment (`@>`)** | `idx_participant_tags_gin` (`GIN`) | 299.509 ms | 50.231 ms | **5.96x** |
+| **Q2: Open trips + counts** | `idx_dive_trip_status_date` + `idx_participant_trip_status` (`B-tree`) | 392.255 ms | 10.061 ms | **38.99x** |
+| **Q3: Pending payments `DESC`** | `idx_payment_status_date` (`B-tree`) | 113.867 ms | 8.604 ms | **13.23x** |
 
-- **Key Planner Wins:** Q2 achieved **`Index Only Scan` with `Heap Fetches: 0`**; Q3 eliminated the `Sort` node completely.
+- **Key Planner Wins:** Q2 switched from `Hash Right Join` + dual `Seq Scan` to `Bitmap Index Scan` + **`Index Only Scan` (`Heap Fetches: 0`)**; Q3 eliminated the `Sort` node completely.
 
 **Speaker Notes:**
-Point out `Heap Fetches: 0` in Q2—made possible because the composite index `(trip_id, booking_status)` covers the query and `VACUUM ANALYZE` updated the Visibility Map.
+Point out `Index Only Scan` in Q2—made possible because the composite index `(trip_id, booking_status)` covers the query and `VACUUM ANALYZE` updated the Visibility Map.
 
 ---
 

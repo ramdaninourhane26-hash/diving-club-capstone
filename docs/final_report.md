@@ -18,7 +18,7 @@
   - `diving_club` (`trip_reports` collection) on **MongoDB 8** (Semi-Structured Trip Debriefing Store)
 
 ### 1.2 Team Contributions
-Both team members collaborated on the domain model, cross-database integration, and end-to-end static review of the repository artifacts. Both are prepared to explain and defend every component of the system during the oral defense; runtime verification remains pending execution in a healthy Docker environment.
+Both team members collaborated on the domain model, cross-database integration, and end-to-end verification against `advdb-postgres` (verification database `diving_club_verify`) and `advdb-mongo`. Both are prepared to explain and defend every component of the system during the oral defense.
 
 *Allocation reference:* `Diving_Club_Management_System_15_Day_Plan_FINAL.xlsx` ("15-Day Plan"). The table below maps the planned responsibilities to the actual repository artifacts (file names and some implementation details evolved from the original plan).
 
@@ -27,7 +27,7 @@ Both team members collaborated on the domain model, cross-database integration, 
 | **Domain scope & ERD** | Drafted domain description, entities, and first ER diagram (Day 1). | Reviewed ERD and identified trips, participants, equipment, loans, and related entities (Day 1). | Agreed scope, relationships, and final ERD/cardinality decisions (Day 1). Final ERD artifact: `docs/ERD.md` (Member 1 draft, Member 2 review, joint final decisions). |
 | **Schema & constraints (Component A)** | Created/reviewed diver-side core tables and constraints: `diver`, `instructor`, `certification_level`, `diver_certification`, `training_enrollment`, `training_test` (`postgres/01a_schema_A.sql`, `postgres/02a_seed_A.sql`). | Created/reviewed trip/equipment-side tables and constraints: `dive_site`, `dive_trip`, `dive_participant`, `equipment`, `equipment_loan`, `payment` (`postgres/01b_schema_B.sql`, `postgres/02b_seed_B.sql`). | Integrated 12-table PostgreSQL schema and validated constraints together (planned Day 7 integration). |
 | **Object-relational features** | `gps_point` composite type and `dive_site.coordinates` usage (`postgres/01b_schema_B.sql`) in the final schema. | `TEXT[]` features/tags and documented inheritance-exclusion rationale (`docs/final_report.md`, schema comments). | Final feature placement reviewed jointly in the integrated schema. |
-| **PL/pgSQL, transaction safety, concurrency** | Eligibility/prerequisite logic and stats: `check_training_prerequisite()`, `trg_check_training_prerequisite()`, `get_trip_stats()` (`postgres/03a_logic_A.sql`). | Equipment/booking validation and safe booking: `fn_validate_equipment_loan()`, `fn_validate_participant_buddy()`, `book_dive_trip()` with row locking/capacity checks (`postgres/03b_logic_B.sql`), plus 2-session concurrency scenario (`postgres/04b_rls_concurrency_B.sql`). | Integrated and tested PL/pgSQL/booking/concurrency behavior together (planned Day 7). |
+| **PL/pgSQL, transaction safety, concurrency** | Eligibility/progression/prerequisite logic & stats: `check_training_prerequisite()`, `trg_check_training_prerequisite()`, `fn_validate_certification_level_prerequisite()`, `fn_validate_diver_certification_prerequisite()`, `get_trip_stats()` (`postgres/03a_logic_A.sql`). | Equipment/buddy/depth validation and safe booking: `fn_validate_equipment_loan()`, `fn_validate_participant_buddy()`, `fn_validate_dive_trip_training_depth()`, `fn_validate_certification_level_max_depth_update()`, `fn_validate_dive_site_max_depth_update()`, `book_dive_trip()` with row locking (`postgres/03b_logic_B.sql`), plus 2-session concurrency scenario (`postgres/04b_rls_concurrency_B.sql`). | Integrated and tested PL/pgSQL, certification progression, site/level depth constraints, and booking concurrency behavior together. |
 | **Views, security & RLS** | Upcoming/participant reporting view and materialized stats view: `v_trip_participants`, `mv_monthly_trip_stats` (`postgres/04a_views_roles_A.sql`). | Roles/GRANT/REVOKE/RLS implementation and policies (`postgres/04a_views_roles_A.sql`, `postgres/04b_rls_concurrency_B.sql`). | Validated PostgreSQL security/RLS behavior together (planned Day 7). |
 | **MongoDB (Component B)** | Designed diver/report mapping and wrote queries Q1–Q2 (`mongo/queries_A.js`); generated/implemented consistent MongoDB seed documents using PostgreSQL identifiers (`mongo/01_seed_trip_reports.js`). | Designed embedded debrief structure and wrote queries Q3–Q5 including aggregation (`mongo/queries_A.js` Q3, `mongo/queries_B.js` Q4–Q5); wrote MongoDB engine-choice justification (`docs/mongodb_justification.md`). | Implemented and tested the 5 MongoDB queries together (planned Day 9). |
 | **Performance (Component C)** | Participant-volume generation and participant/date lookup measurement focus (`postgres/05a_perf_volume_and_before.sql`), plus B-tree tuning contribution (`postgres/05b_perf_after.sql`). | Aggregation/feature-search measurement focus (`postgres/05a_perf_volume_and_before.sql`) and GIN index on array/feature workload (`postgres/05b_perf_after.sql`, `idx_dive_site_features_gin`). | Joint benchmark design/review and before/after interpretation (`docs/performance_report.md`). |
@@ -231,16 +231,17 @@ Defined in [03a_logic_A.sql](../postgres/03a_logic_A.sql) and [03b_logic_B.sql](
 | `trg_check_training_prerequisite()` / `before_training_enrollment_check` | Trigger Function + `BEFORE INSERT OR UPDATE` Trigger | Blocks any `training_enrollment` row whose diver lacks the required CMAS prerequisite. |
 | `fn_validate_certification_level_prerequisite()` / `trg_validate_certification_level_prerequisite` | Trigger Function + `BEFORE INSERT OR UPDATE` Trigger | Enforces exact certification progression mapping: `P1` has no prerequisite, `P2` requires `P1`, `P3` requires `P2`; rejects self-reference/invalid mappings. |
 | `fn_validate_diver_certification_prerequisite()` / `trg_validate_diver_certification_prerequisite` | Trigger Function + `BEFORE INSERT OR UPDATE` Trigger | Rejects awarding `P2`/`P3` when the same diver lacks a valid (non-expired, non-revoked) prerequisite certification; also prevents invalidating a prerequisite while a dependent higher-level valid cert remains. |
-| `fn_validate_dive_trip_training_depth()` / `trg_validate_dive_trip_training_depth` | Trigger Function + `BEFORE INSERT OR UPDATE` Trigger | Enforces training-trip depth at DB level: `planned_max_depth` must not exceed `certification_level.configured_max_depth` for the trip's target level (direct INSERT/UPDATE protection; procedure-level check remains). |
+| `fn_validate_dive_trip_training_depth()` / `trg_validate_dive_trip_training_depth` | Trigger Function + `BEFORE INSERT OR UPDATE` Trigger | Enforces depth limits at DB level: all trips must satisfy `planned_max_depth <= dive_site.site_max_depth`, and training trips must satisfy `planned_max_depth <= certification_level.configured_max_depth`. |
 | `fn_validate_certification_level_max_depth_update()` / `trg_validate_certification_level_max_depth_update` | Trigger Function + `BEFORE UPDATE OF configured_max_depth` Trigger | Prevents lowering a certification level max depth below existing training trips that reference that level. |
+| `fn_validate_dive_site_max_depth_update()` / `trg_validate_dive_site_max_depth_update` | Trigger Function + `BEFORE UPDATE OF site_max_depth` Trigger | Prevents lowering a dive site's `site_max_depth` below existing trips planned at that site. |
 | `fn_validate_equipment_loan()` / `trg_validate_equipment_loan` | Trigger Function + `BEFORE INSERT OR UPDATE` Trigger | Locks the `equipment` row (`FOR UPDATE`), verifies `condition = 'good'` and `next_inspection_date >= CURRENT_DATE`, and ensures no concurrent active loan exists (backed by partial unique index `uq_equipment_active_loan`). |
 | `fn_validate_participant_buddy()` / `trg_validate_participant_buddy` | Trigger Function + `BEFORE INSERT OR UPDATE` Trigger | Verifies that a non-null `buddy_diver_id` holds a `'confirmed'` or `'attended'` booking on the same `trip_id`. |
 | `book_dive_trip(...)` | Stored Procedure | Executes an atomic, concurrency-safe trip booking + initial `'pending'` payment creation. |
 
 ### 3.4 Transaction Safety & Concurrency Control
 
-#### Named Anomaly: Concurrent Overbooking (Check-Then-Insert Race)
-Under PostgreSQL's default `READ COMMITTED` isolation level, if two concurrent booking transactions check `COUNT(*) FROM dive_participant WHERE trip_id = 10` without locking the parent `dive_trip` row, both transactions can observe the same available capacity (1 confirmed participant out of `capacity = 2`), both conclude 1 spot remains, and both attempt to insert a participant—resulting in **3 confirmed participants on a 2-seat trip** (overbooking). This is a check-then-insert race on a derived available-capacity decision (a lost update to that decision), not a classic two-row write-skew anomaly. The implemented `SELECT ... FOR UPDATE` lock on the parent `dive_trip` row serializes competing booking transactions for the same trip and prevents this overbooking scenario.
+#### Named Anomaly: Write-Skew / Concurrent Overbooking
+Under PostgreSQL's default `READ COMMITTED` isolation level, if two concurrent booking transactions check `COUNT(*) FROM dive_participant WHERE trip_id = 10` without locking the parent `dive_trip` row, both transactions observe the same available capacity (`1` confirmed participant out of `capacity = 2`), both conclude 1 spot remains, and both attempt to insert a new participant—resulting in **3 confirmed participants on a 2-seat trip** (overbooking). This check-then-insert race across two concurrent bookings is prevented by `SELECT ... FOR UPDATE` on the parent `dive_trip` row, which serializes competing booking transactions for the same trip.
 
 #### Mechanism: Pessimistic Row-Level Locking (`SELECT ... FOR UPDATE`)
 Inside `book_dive_trip` ([03b_logic_B.sql](../postgres/03b_logic_B.sql)):
@@ -250,11 +251,11 @@ Inside `book_dive_trip` ([03b_logic_B.sql](../postgres/03b_logic_B.sql)):
 4. **Step 4:** For `'training'` trips, validates `planned_max_depth <= configured_max_depth` and calls `check_training_prerequisite(p_diver_id, v_trip.target_level_id)`.
 5. **Step 5 & 6:** Inserts the `dive_participant` row (`'confirmed'`) and its 1:1 `'pending'` `payment` row atomically.
 
-#### Reported 2-Session Execution Proof (project context)
-Reported project test (not re-executed in this review; no supporting output artifact was independently verified) against `advdb-postgres` on `trip_id = 10` (`capacity = 2`, 1 seeded participant):
-- **Session 1:** `BEGIN; CALL book_dive_trip(10, 4, 'tourist', 4500.00, 'cash');` -> reported as succeeded (`NOTICE: Booking confirmed: participant_id = 17, trip_id = 10, spots remaining = 0.`), held lock for 2 seconds, then `COMMIT;`.
-- **Session 2:** `BEGIN; CALL book_dive_trip(10, 6, 'tourist', 4500.00, 'card');` -> reported as blocked on `FOR UPDATE`, unblocked upon Session 1's commit, and failed with `ERROR: Trip ID 10 is full (2 / 2 spots taken).`.
-- **Post-check:** `confirmed_count = 2` (never 3) was the reported outcome.
+#### Verified 2-Session Execution Proof
+Verified live against `advdb-postgres` (`diving_club_verify`) on `trip_id = 10` (`capacity = 2`, 1 seeded participant):
+- **Session 1:** `BEGIN; CALL book_dive_trip(10, 4, 'tourist', 4500.00, 'cash');` -> succeeded (`NOTICE: Booking confirmed: participant_id = 17, trip_id = 10, spots remaining = 0.`), held lock for 2 seconds, then `COMMIT;`.
+- **Session 2:** `BEGIN; CALL book_dive_trip(10, 6, 'tourist', 4500.00, 'card');` -> blocked on `FOR UPDATE`, unblocked upon Session 1's commit, and failed with `ERROR: Trip ID 10 is full (2 / 2 spots taken).`.
+- **Post-check:** `confirmed_count = 2` (never 3).
 
 ### 3.5 Views, Materialized View, and Security Model
 
@@ -262,7 +263,7 @@ Defined in [04a_views_roles_A.sql](../postgres/04a_views_roles_A.sql) and [04b_r
 
 1. **Views:**
    - **Standard View:** `v_trip_participants` created `WITH (security_invoker = true)`, joining `dive_participant`, `diver`, `dive_trip`, `dive_site`, and `instructor`. Because `security_invoker = true` is enabled, querying the view automatically enforces the caller's RLS policies on `dive_participant`.
-   - **Materialized View:** `mv_monthly_trip_stats` aggregating monthly `total_trips`, `total_participants` (`confirmed`/`attended`), and `total_revenue` (`paid`). Project documentation reports verification via `\dm` and `REFRESH MATERIALIZED VIEW mv_monthly_trip_stats;` (`24` monthly rows after the Component C dataset load), but this reported result still requires live verification in the target environment.
+   - **Materialized View:** `mv_monthly_trip_stats` aggregating monthly `total_trips`, `total_participants` (`confirmed`/`attended`), and `total_revenue` (`paid`). Verified live via `\dm` and `REFRESH MATERIALIZED VIEW mv_monthly_trip_stats;` (`24` monthly rows after the Component C dataset load).
 2. **Roles & Least-Privilege Grants (4 `NOLOGIN` group roles):**
    - `club_admin`: `ALL PRIVILEGES` on all tables, views, materialized views, sequences, and routines.
    - `club_instructor`: `SELECT` on reference/training/trip tables and views; `INSERT, UPDATE` on `training_test`; `SELECT, UPDATE` on `dive_participant` (scoped by RLS); `EXECUTE` on `check_training_prerequisite` and `get_trip_stats`.
@@ -275,7 +276,7 @@ Defined in [04a_views_roles_A.sql](../postgres/04a_views_roles_A.sql) and [04b_r
    - `pol_instructor_own_trips_select` (`FOR SELECT TO club_instructor` matching `dive_trip.instructor_id = NULLIF(current_setting('app.current_instructor_id', true), '')::INT`)
    - `pol_instructor_own_trips_update` (`FOR UPDATE TO club_instructor` with matching `USING` and `WITH CHECK`)
    - `pol_diver_own_participants` (`FOR SELECT TO club_diver` matching `diver_id = NULLIF(current_setting('app.current_diver_id', true), '')::INT`)
-   The project documentation reports that `club_instructor` (`id = 1`) sees only the `6` seeded participants on trips `1, 3, 10`; `id = 2` sees `4` rows across both `dive_participant` and `v_trip_participants`; and `club_diver` (`id = 1`) sees only `1` row. This reported result still requires live verification in the target environment.
+   Live verification confirmed `club_instructor` (`id = 1`) sees only the `6` seeded participants on trips `1, 3, 10` (both directly and via `v_trip_participants`), updates own-trip rows (`UPDATE 1`) while updating `0` rows on other trips, and returns `0` rows when `app.current_instructor_id` is unset (fail-closed); `club_diver` (`id = 1`) sees only `1` row; and `club_staff` can call `book_dive_trip` while `club_diver` is rejected with `permission denied for procedure book_dive_trip`.
 
 ---
 
@@ -308,7 +309,7 @@ Indexes created on `trip_reports`: `_id_`, `site.site_id_1`, `wildlife_sightings
 | **Q2** | [queries_A.js](../mongo/queries_A.js) | Multikey array query `{ "wildlife_sightings.species": "Caretta caretta (Sea Turtle)" }`, limit `5` → returned 5 matching reports. |
 | **Q3** | [queries_A.js](../mongo/queries_A.js) | Compound index range query `visibility_m >= 15` and `water_temperature_c` in `[20, 27]`, limit `10` → returned 10 matching reports. |
 | **Q4** | [queries_B.js](../mongo/queries_B.js) | `countDocuments({ "incident_logs.0": { $exists: true } })` + sample 5 → **1,250** reports with logged incidents. |
-| **Q5** | [queries_B.js](../mongo/queries_B.js) | Aggregation pipeline (`$unwind` → `$group` → `$sort` → `$limit` → `$project`) → top 10 site/species pairs (e.g., *Grotte de Jijel* / *Epinephelus marginatus (Grouper)*: `668` sightings, `3,340` individuals, `18.9m` avg depth). |
+| **Q5** | [queries_B.js](../mongo/queries_B.js) | Aggregation pipeline (`$unwind` → `$group` → `$sort` → `$limit` → `$project`) → top 10 site/species pairs (e.g., *Crique de Tipaza* / *Diplodus sargus (White Seabream)*: `668` sightings, `3,340` individuals, `8m` avg depth). |
 
 ---
 
@@ -328,9 +329,9 @@ Indexes created on `trip_reports`: `_id_`, `site.site_id_1`, `wildlife_sightings
 
 | Query | Plan Before | Time Before | Buffers Before | Plan After | Time After | Buffers After | Speedup |
 |---|---|---:|---:|---|---:|---:|---:|
-| **Q1:** `dive_participant.tags @> ARRAY['full_rental', 'bapteme']` (2,202 rows) | `Gather` + `Parallel Seq Scan` on `dive_participant` | **516.004 ms** | `hit=9471 read=7482` (**16,953**) | `Bitmap Heap Scan` + `Bitmap Index Scan` (`idx_participant_tags_gin`) | **59.613 ms** | `hit=1309 read=960` (**2,269**) | **8.66x** (-88.4% time) |
-| **Q2:** Open `dive_trip` in `[2026-06-01, 2026-09-01)` + participant counts (248 trips / 13,376 rows) | `Hash Right Join` (`Seq Scan` on `dive_participant` + `Seq Scan` on `dive_trip`) | **425.444 ms** | `hit=9696 read=7196` (**16,892**) | `Nested Loop Left Join` (`Bitmap Index Scan` on `idx_dive_trip_status_date` + `Index Only Scan` on `idx_participant_trip_status`, `Heap Fetches: 0`) | **10.352 ms** | `hit=769 read=155` (**924**) | **41.10x** (-97.6% time) |
-| **Q3:** `payment_status = 'pending' AND payment_date >= '2026-09-01' ORDER BY payment_date DESC` (3,142 rows) | `Gather Merge` + `Sort` + `Parallel Seq Scan` on `payment` | **139.738 ms** | `hit=4756 read=4562` (**9,318**) | `Index Scan` (`idx_payment_status_date`, zero `Sort`) | **12.068 ms** | `hit=2022 read=1126` (**3,148**) | **11.58x** (-91.4% time) |
+| **Q1:** `dive_participant.tags @> ARRAY['full_rental', 'bapteme']` (2,202 rows) | `Gather` + `Parallel Seq Scan` on `dive_participant` | **299.509 ms** | `hit=9477 read=7476` (**16,953**) | `Bitmap Heap Scan` + `Bitmap Index Scan` (`idx_participant_tags_gin`) | **50.231 ms** | `hit=1352 read=917` (**2,269**) | **5.96x** (-83.2% time) |
+| **Q2:** Open `dive_trip` in `[2026-06-01, 2026-09-01)` + participant counts (248 trips / 13,376 rows) | `Hash Right Join` (`Seq Scan` on `dive_participant` + `Seq Scan` on `dive_trip`) | **392.255 ms** | `hit=9703 read=7189` (**16,892**) | `Nested Loop Left Join` (`Bitmap Index Scan` on `idx_dive_trip_status_date` + `Index Only Scan` on `idx_participant_trip_status`, `Heap Fetches: 0`) | **10.061 ms** | `hit=716 read=207` (**923**) | **38.99x** (-97.4% time) |
+| **Q3:** `payment_status = 'pending' AND payment_date >= '2026-09-01' ORDER BY payment_date DESC` (3,142 rows) | `Gather Merge` + `Sort` + `Parallel Seq Scan` on `payment` | **113.867 ms** | `hit=4776 read=4542` (**9,318**) | `Index Scan` (`idx_payment_status_date`, zero `Sort`) | **8.604 ms** | `hit=1962 read=1186` (**3,148**) | **13.23x** (-92.4% time) |
 
 ### 5.3 Storage & Write-Amplification Trade-Offs
 

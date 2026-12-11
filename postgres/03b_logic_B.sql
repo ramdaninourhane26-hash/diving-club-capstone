@@ -195,9 +195,9 @@ END;
 $$;
 
 -- ============================================================================
--- 4. TRIGGER : Enforce training-trip max depth at database level
---    Prevents direct INSERT/UPDATE into dive_trip from bypassing the
---    procedure-level depth check in book_dive_trip().
+-- 4. TRIGGER : Enforce dive_trip depth limits at database level
+--    - All trips: planned_max_depth <= dive_site.site_max_depth
+--    - Training trips: planned_max_depth <= certification_level.configured_max_depth
 -- ============================================================================
 
 CREATE OR REPLACE FUNCTION fn_validate_dive_trip_training_depth()
@@ -205,11 +205,28 @@ RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
 DECLARE
+    v_site_name       VARCHAR(100);
+    v_site_max_depth  INTEGER;
     v_level_code      VARCHAR(2);
     v_level_max_depth INTEGER;
 BEGIN
-    -- Exploration rule is enforced by chk_trip_type_rules; keep this trigger
-    -- focused on training-trip depth vs. certification level limit.
+    SELECT name, site_max_depth
+    INTO v_site_name, v_site_max_depth
+    FROM dive_site
+    WHERE site_id = NEW.site_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Dive trip references unknown site ID %.', NEW.site_id;
+    END IF;
+
+    IF NEW.planned_max_depth > v_site_max_depth THEN
+        RAISE EXCEPTION
+            'Dive trip planned depth (%m) exceeds site "%" max depth (%m).',
+            NEW.planned_max_depth, v_site_name, v_site_max_depth;
+    END IF;
+
+    -- Exploration rule (<= 12m) is enforced by chk_trip_type_rules;
+    -- training trips must also respect certification_level.configured_max_depth.
     IF NEW.trip_type <> 'training' THEN
         RETURN NEW;
     END IF;
@@ -287,3 +304,45 @@ BEFORE UPDATE OF configured_max_depth
 ON certification_level
 FOR EACH ROW
 EXECUTE FUNCTION fn_validate_certification_level_max_depth_update();
+
+-- ============================================================================
+-- 6. TRIGGER : Prevent lowering a dive_site max depth below existing trips
+--    that already reference that site.
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION fn_validate_dive_site_max_depth_update()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_conflicting_trip_id INTEGER;
+    v_conflicting_depth   INTEGER;
+BEGIN
+    IF NEW.site_max_depth >= OLD.site_max_depth THEN
+        RETURN NEW;
+    END IF;
+
+    SELECT trip_id, planned_max_depth
+    INTO v_conflicting_trip_id, v_conflicting_depth
+    FROM dive_trip
+    WHERE site_id = NEW.site_id
+      AND planned_max_depth > NEW.site_max_depth
+    ORDER BY planned_max_depth DESC, trip_id
+    LIMIT 1;
+
+    IF FOUND THEN
+        RAISE EXCEPTION
+            'Cannot reduce site "%" max depth to %m: trip % is planned at %m.',
+            NEW.name, NEW.site_max_depth, v_conflicting_trip_id, v_conflicting_depth;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_validate_dive_site_max_depth_update ON dive_site;
+CREATE TRIGGER trg_validate_dive_site_max_depth_update
+BEFORE UPDATE OF site_max_depth
+ON dive_site
+FOR EACH ROW
+EXECUTE FUNCTION fn_validate_dive_site_max_depth_update();

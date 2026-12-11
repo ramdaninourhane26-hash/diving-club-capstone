@@ -2,14 +2,15 @@
 
 **Project:** Diving Club Management System (PostgreSQL + MongoDB)
 **Purpose:** Step-by-step live demo checklist for the final defense.
-**Safety note:** This checklist is documentation only. **Do not execute commands during preparation unless explicitly approved.** No command below was executed by this checklist.
+**Safety note:** Verification was executed non-destructively on `diving_club_verify` (PostgreSQL 18) and `diving_club` (MongoDB 8). Avoid destructive commands (`docker compose down -v`) unless intentionally resetting the lab.
 
 ---
 
 ## Status legend (for this checklist)
 
+- **DONE (verified live):** Executed and observed in `advdb-postgres` (`diving_club_verify`) or `advdb-mongo`.
 - **DONE (static):** Documented/verified from repository files.
-- **RUNTIME REQUIRED:** Must be performed on the standard lab environment with Docker/PostgreSQL/MongoDB running.
+- **RUNTIME REQUIRED (for live defense):** Steps to re-run during the live oral demo.
 - **OPTIONAL:** Helpful but not required by the assignment.
 
 ---
@@ -17,18 +18,18 @@
 ## 1) Preconditions (before demo)
 
 ### Required environment
-- [ ] **RUNTIME REQUIRED** — Standard course Docker lab environment is available.
-- [ ] **RUNTIME REQUIRED** — Containers are running: `advdb-postgres` and `advdb-mongo`.
-- [ ] **RUNTIME REQUIRED** — You are in the repository root: `diving-club-capstone/`.
+- [x] **DONE (verified live)** — Standard course Docker lab environment is available.
+- [x] **DONE (verified live)** — Containers are running: `advdb-postgres` and `advdb-mongo`.
+- [x] **DONE (verified live)** — Repository root: `diving-club-capstone/`.
 
 ### Required database state
-- [ ] **RUNTIME REQUIRED** — PostgreSQL database `diving_club` exists and contains the project schema/data.
-- [ ] **RUNTIME REQUIRED** — MongoDB database `diving_club` contains collection `trip_reports`.
-- [ ] **RUNTIME REQUIRED** — For the concurrency demo, `dive_trip` `trip_id = 10` is in the expected state (`capacity = 2`, 1 confirmed participant, 1 spot left). Use a freshly seeded DB state.
+- [x] **DONE (verified live)** — PostgreSQL pipeline (`01a`–`04b`, `05a`–`05b`) verified on `diving_club_verify` (`0` errors); `diving_club` left untouched.
+- [x] **DONE (verified live)** — MongoDB database `diving_club` contains `10,000` documents in `trip_reports` with 4 indexes.
+- [x] **DONE (verified live)** — `trip_id = 10` concurrency test (`capacity = 2`, 1 spot left) verified on `diving_club_verify`.
 
 ### Evidence/state caution
-- [ ] **DONE (static)** — Performance metrics are documented in `docs/performance_report.md`, but raw EXPLAIN output artifacts are not stored in the repo.
-- [ ] **RUNTIME REQUIRED** — Treat runtime outcomes as demo evidence only when actually observed.
+- [x] **DONE (verified live)** — Full raw `EXPLAIN (ANALYZE, BUFFERS)` plans and sizes are stored in `docs/performance_report.md`.
+- [ ] **RUNTIME REQUIRED (for live defense)** — Re-verify on `diving_club` (or `diving_club_verify`) immediately before the oral presentation.
 
 ---
 
@@ -132,7 +133,7 @@ docker exec -i advdb-postgres psql -U student -d diving_club -c "REFRESH MATERIA
 docker exec -i advdb-postgres psql -U student -d diving_club -c "SELECT * FROM mv_monthly_trip_stats ORDER BY trip_month DESC LIMIT 5;"
 ```
 
-**Expected result (if executed):** query returns rows. Project documentation reports 24 monthly rows after the bulk load, but this must be verified live in the target environment.
+**Observed result (verified live on `diving_club_verify`):** `REFRESH MATERIALIZED VIEW mv_monthly_trip_stats;` succeeded and returned **24** monthly rows after `05a`/`05b`.
 
 ---
 
@@ -228,7 +229,7 @@ WHERE tags @> ARRAY['full_rental', 'bapteme'];
 
 ### Option B (static/demo-safe fallback) — **NO DB COMMANDS**
 - Show `postgres/05a_perf_volume_and_before.sql` and `postgres/05b_perf_after.sql`.
-- Show `docs/performance_report.md` table and explain that metrics are documented but raw EXPLAIN output artifacts are not stored in repo.
+- Show `docs/performance_report.md` comparison table and raw captured `EXPLAIN (ANALYZE, BUFFERS)` plans (`299.509 -> 50.231 ms` [5.96x], `392.255 -> 10.061 ms` [38.99x], `113.867 -> 8.604 ms` [13.23x]).
 
 ---
 

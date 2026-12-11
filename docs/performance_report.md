@@ -1,10 +1,9 @@
 # Component C — PostgreSQL Performance & Tuning Report
 
-This report documents the Component C `EXPLAIN (ANALYZE, BUFFERS)` performance study for PostgreSQL 18 (`advdb-postgres`, database `diving_club`) before and after adding targeted GIN and composite B-tree indexes.
+This report documents the live `EXPLAIN (ANALYZE, BUFFERS)` performance study executed on PostgreSQL 18 (`advdb-postgres`, verification database `diving_club_verify`) before and after adding targeted GIN and composite B-tree indexes.
 
-- **Before-index script (scripted `EXPLAIN (ANALYZE, BUFFERS)` commands):** [05a_perf_volume_and_before.sql](../postgres/05a_perf_volume_and_before.sql)
-- **After-index script (scripted `EXPLAIN (ANALYZE, BUFFERS)` commands):** [05b_perf_after.sql](../postgres/05b_perf_after.sql)
-- **Evidence note:** The tables below summarize benchmark metrics recorded for this project run (execution times, buffer counts, and plan highlights). Raw `EXPLAIN (ANALYZE, BUFFERS)` output text is not stored as a separate artifact in this repository; rerun `05a`/`05b` on the standard lab environment to reproduce and capture full plans.
+- **Before-index script:** [05a_perf_volume_and_before.sql](../postgres/05a_perf_volume_and_before.sql)
+- **After-index script:** [05b_perf_after.sql](../postgres/05b_perf_after.sql)
 
 ---
 
@@ -21,11 +20,7 @@ All hand-written seed records from `02a_seed_A.sql` and `02b_seed_B.sql` were pr
 
 Both scripts ran `VACUUM ANALYZE` and `CHECKPOINT` before measurements so planner statistics and the Visibility Map were up to date and bulk-write dirty buffers did not skew read timings.
 
-**Materialized view note:** `mv_monthly_trip_stats` (created in `04a_views_roles_A.sql`) is not refreshed by `05a`/`05b`. After the bulk load, refresh it before using it for monthly statistics:
-
-```sql
-REFRESH MATERIALIZED VIEW mv_monthly_trip_stats;
-```
+**Materialized view note:** `mv_monthly_trip_stats` (created in `04a_views_roles_A.sql`) is not refreshed by `05a`/`05b`. After the bulk load, `REFRESH MATERIALIZED VIEW mv_monthly_trip_stats;` was executed and verified (`24` monthly rows).
 
 ---
 
@@ -45,25 +40,170 @@ REFRESH MATERIALIZED VIEW mv_monthly_trip_stats;
 
 | Query | Plan Before | Time Before | Buffers Before | Plan After | Time After | Buffers After | Speedup |
 |---|---|---:|---:|---|---:|---:|---:|
-| **Q1: Array tag containment** (`tags @> ARRAY['full_rental', 'bapteme']`, 2,202 rows) | `Gather` + `Parallel Seq Scan` on `dive_participant` | **516.004 ms** | `shared hit=9471 read=7482` (**16,953** blocks) | `Bitmap Heap Scan` + `Bitmap Index Scan` (`idx_participant_tags_gin`) | **59.613 ms** | `shared hit=1309 read=960` (**2,269** blocks) | **8.66x** (-88.4% time, -86.6% buffers) |
-| **Q2: Open trips + confirmed count** (`dt.status = 'open'` in `[2026-06-01, 2026-09-01)`, 248 trips / 13,376 rows) | `Hash Right Join` (`Seq Scan` on `dive_participant` + `Seq Scan` on `dive_trip`) | **425.444 ms** | `shared hit=9696 read=7196` (**16,892** blocks) | `Nested Loop Left Join` (`Bitmap Index Scan` on `idx_dive_trip_status_date` + `Index Only Scan` on `idx_participant_trip_status`, `Heap Fetches: 0`) | **10.352 ms** | `shared hit=769 read=155` (**924** blocks) | **41.10x** (-97.6% time, -94.5% buffers) |
-| **Q3: Pending payments sorted** (`payment_status = 'pending' AND payment_date >= '2026-09-01' ORDER BY payment_date DESC`, 3,142 rows) | `Gather Merge` + `Sort` + `Parallel Seq Scan` on `payment` | **139.738 ms** | `shared hit=4756 read=4562` (**9,318** blocks) | `Index Scan` (`idx_payment_status_date`, zero Sort) | **12.068 ms** | `shared hit=2022 read=1126` (**3,148** blocks) | **11.58x** (-91.4% time, -66.2% buffers) |
+| **Q1: Array tag containment** (`tags @> ARRAY['full_rental', 'bapteme']`, 2,202 rows) | `Gather` + `Parallel Seq Scan` on `dive_participant` | **299.509 ms** | `shared hit=9477 read=7476` (**16,953** blocks) | `Bitmap Heap Scan` + `Bitmap Index Scan` (`idx_participant_tags_gin`) | **50.231 ms** | `shared hit=1352 read=917` (**2,269** blocks) | **5.96x** (-83.2% time, -86.6% buffers) |
+| **Q2: Open trips + confirmed count** (`dt.status = 'open'` in `[2026-06-01, 2026-09-01)`, 248 trips / 13,376 rows) | `Hash Right Join` (`Seq Scan` on `dive_participant` + `Seq Scan` on `dive_trip`) | **392.255 ms** | `shared hit=9703 read=7189` (**16,892** blocks) | `Nested Loop Left Join` (`Bitmap Index Scan` on `idx_dive_trip_status_date` + `Index Only Scan` on `idx_participant_trip_status`, `Heap Fetches: 0`) | **10.061 ms** | `shared hit=716 read=207` (**923** blocks) | **38.99x** (-97.4% time, -94.5% buffers) |
+| **Q3: Pending payments sorted** (`payment_status = 'pending' AND payment_date >= '2026-09-01' ORDER BY payment_date DESC`, 3,142 rows) | `Gather Merge` + `Sort` + `Parallel Seq Scan` on `payment` | **113.867 ms** | `shared hit=4776 read=4542` (**9,318** blocks) | `Index Scan` (`idx_payment_status_date`, zero Sort) | **8.604 ms** | `shared hit=1962 read=1186` (**3,148** blocks) | **13.23x** (-92.4% time, -66.2% buffers) |
 
 ---
 
-## 4. Reported Execution Plan Highlights
+## 4. Exact Benchmark Queries & Raw `EXPLAIN (ANALYZE, BUFFERS)` Plans
 
 ### Query 1 — GIN Index on `dive_participant.tags`
-- **Before:** `Parallel Seq Scan on dive_participant` scanned all 1,100,015 rows (365,938 removed per worker across 3 processes) in **516.004 ms**.
-- **After:** `Bitmap Index Scan on idx_participant_tags_gin` visited only **68** index buffers to locate all 2,202 matching tuples, followed by a `Bitmap Heap Scan` over **2,201** exact heap blocks in **59.613 ms**.
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT participant_id, trip_id, diver_id, tags
+FROM dive_participant
+WHERE tags @> ARRAY['full_rental', 'bapteme'];
+```
 
-### Query 2 — Composite B-Trees + `Index Only Scan`
-- **Before:** Without `idx_dive_trip_status_date` and `idx_participant_trip_status`, PostgreSQL performed a full `Seq Scan on dive_trip` (19,752 rows removed) and a full `Seq Scan on dive_participant` (1,100,015 rows) in a `Hash Right Join`, taking **425.444 ms**.
-- **After:** `Bitmap Index Scan` on `idx_dive_trip_status_date` found the 248 open trips using just **3** index blocks, and `Index Only Scan using idx_participant_trip_status` counted confirmed/attended bookings with **`Heap Fetches: 0`** (enabled by `VACUUM ANALYZE` updating the Visibility Map), cutting execution time to **10.352 ms**.
+**Before Indexing:**
+```text
+ Gather  (cost=1000.00..27903.14 rows=45069 width=60) (actual time=0.762..297.670 rows=2202.00 loops=1)
+   Workers Planned: 2
+   Workers Launched: 2
+   Buffers: shared hit=9477 read=7476
+   ->  Parallel Seq Scan on dive_participant  (cost=0.00..22396.24 rows=18779 width=60) (actual time=1.068..259.228 rows=734.00 loops=3)
+         Filter: (tags @> '{full_rental,bapteme}'::text[])
+         Rows Removed by Filter: 365938
+         Buffers: shared hit=9477 read=7476
+ Planning:
+   Buffers: shared hit=10 dirtied=1
+ Planning Time: 0.177 ms
+ Execution Time: 299.509 ms
+```
+
+**After Indexing (`idx_participant_tags_gin`):**
+```text
+ Bitmap Heap Scan on dive_participant  (cost=482.40..17707.40 rows=44640 width=60) (actual time=26.460..49.938 rows=2202.00 loops=1)
+   Recheck Cond: (tags @> '{full_rental,bapteme}'::text[])
+   Heap Blocks: exact=2201
+   Buffers: shared hit=1352 read=917
+   ->  Bitmap Index Scan on idx_participant_tags_gin  (cost=0.00..471.24 rows=44640 width=0) (actual time=25.871..25.872 rows=2202.00 loops=1)
+         Index Cond: (tags @> '{full_rental,bapteme}'::text[])
+         Index Searches: 1
+         Buffers: shared hit=68
+ Planning:
+   Buffers: shared hit=30
+ Planning Time: 0.304 ms
+ Execution Time: 50.231 ms
+```
+
+### Query 2 — Composite B-Trees (`idx_dive_trip_status_date` + `idx_participant_trip_status`)
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT dt.trip_id, dt.trip_date, dt.trip_type, dt.capacity,
+       COUNT(dp.booking_status) FILTER (WHERE dp.booking_status IN ('confirmed', 'attended')) AS booked
+FROM dive_trip dt
+LEFT JOIN dive_participant dp ON dp.trip_id = dt.trip_id
+WHERE dt.status = 'open'
+  AND dt.trip_date >= TIMESTAMP '2026-06-01 00:00:00'
+  AND dt.trip_date <  TIMESTAMP '2026-09-01 00:00:00'
+GROUP BY dt.trip_id, dt.trip_date, dt.trip_type, dt.capacity
+ORDER BY dt.trip_date;
+```
+
+**Before Indexing:**
+```text
+ Sort  (cost=31249.01..31249.63 rows=250 width=34) (actual time=392.144..392.166 rows=248.00 loops=1)
+   Sort Key: dt.trip_date
+   Sort Method: quicksort  Memory: 38kB
+   Buffers: shared hit=9703 read=7189
+   ->  HashAggregate  (cost=31236.55..31239.05 rows=250 width=34) (actual time=391.938..391.998 rows=248.00 loops=1)
+         Group Key: dt.trip_id
+         Batches: 1  Memory Usage: 56kB
+         Buffers: shared hit=9703 read=7189
+         ->  Hash Right Join  (cost=578.12..31133.43 rows=13750 width=35) (actual time=6.440..381.823 rows=13376.00 loops=1)
+               Hash Cond: (dp.trip_id = dt.trip_id)
+               Buffers: shared hit=9703 read=7189
+               ->  Seq Scan on dive_participant dp  (cost=0.00..27667.15 rows=1100015 width=13) (actual time=0.314..166.901 rows=1100015.00 loops=1)
+                     Buffers: shared hit=9478 read=7189
+               ->  Hash  (cost=575.00..575.00 rows=250 width=26) (actual time=6.111..6.112 rows=248.00 loops=1)
+                     Buckets: 1024  Batches: 1  Memory Usage: 24kB
+                     Buffers: shared hit=225
+                     ->  Seq Scan on dive_trip dt  (cost=0.00..575.00 rows=250 width=26) (actual time=0.019..5.882 rows=248.00 loops=1)
+                           Filter: ((trip_date >= '2026-06-01 00:00:00'::timestamp without time zone) AND (trip_date < '2026-09-01 00:00:00'::timestamp without time zone) AND ((status)::text = 'open'::text))
+                           Rows Removed by Filter: 19752
+                           Buffers: shared hit=225
+ Planning:
+   Buffers: shared hit=83 read=11
+ Planning Time: 1.062 ms
+ Execution Time: 392.255 ms
+```
+
+**After Indexing (`idx_dive_trip_status_date` + `idx_participant_trip_status`):**
+```text
+ Sort  (cost=1739.86..1740.49 rows=250 width=34) (actual time=9.986..10.003 rows=248.00 loops=1)
+   Sort Key: dt.trip_date
+   Sort Method: quicksort  Memory: 38kB
+   Buffers: shared hit=716 read=207
+   ->  HashAggregate  (cost=1727.40..1729.90 rows=250 width=34) (actual time=9.863..9.917 rows=248.00 loops=1)
+         Group Key: dt.trip_id
+         Batches: 1  Memory Usage: 56kB
+         Buffers: shared hit=716 read=207
+         ->  Nested Loop Left Join  (cost=7.90..1624.28 rows=13750 width=35) (actual time=0.117..6.155 rows=13376.00 loops=1)
+               Buffers: shared hit=716 read=207
+               ->  Bitmap Heap Scan on dive_trip dt  (cost=7.47..247.28 rows=250 width=26) (actual time=0.105..0.884 rows=248.00 loops=1)
+                     Recheck Cond: (((status)::text = 'open'::text) AND (trip_date >= '2026-06-01 00:00:00'::timestamp without time zone) AND (trip_date < '2026-09-01 00:00:00'::timestamp without time zone))
+                     Heap Blocks: exact=53
+                     Buffers: shared hit=1 read=55
+                     ->  Bitmap Index Scan on idx_dive_trip_status_date  (cost=0.00..7.41 rows=250 width=0) (actual time=0.039..0.039 rows=248.00 loops=1)
+                           Index Cond: (((status)::text = 'open'::text) AND (trip_date >= '2026-06-01 00:00:00'::timestamp without time zone) AND (trip_date < '2026-09-01 00:00:00'::timestamp without time zone))
+                           Index Searches: 1
+                           Buffers: shared read=3
+               ->  Index Only Scan using idx_participant_trip_status on dive_participant dp  (cost=0.43..4.96 rows=55 width=13) (actual time=0.003..0.013 rows=53.93 loops=248)
+                     Index Cond: (trip_id = dt.trip_id)
+                     Heap Fetches: 0
+                     Index Searches: 248
+                     Buffers: shared hit=715 read=152
+ Planning:
+   Buffers: shared hit=99 read=13 dirtied=2
+ Planning Time: 0.699 ms
+ Execution Time: 10.061 ms
+```
 
 ### Query 3 — Composite B-Tree `(payment_status, payment_date DESC)`
-- **Before:** `Parallel Seq Scan on payment` filtered out ~365,624 rows per worker and required an explicit `Sort` + `Gather Merge`, taking **139.738 ms**.
-- **After:** `Index Scan using idx_payment_status_date` read the 3,142 matching rows already ordered by `payment_date DESC`, eliminating the `Sort` node completely and finishing in **12.068 ms**.
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT payment_id, participant_id, amount, payment_date
+FROM payment
+WHERE payment_status = 'pending'
+  AND payment_date >= TIMESTAMP '2026-09-01 00:00:00'
+ORDER BY payment_date DESC;
+```
+
+**Before Indexing:**
+```text
+ Gather Merge  (cost=17178.39..17503.80 rows=2794 width=21) (actual time=103.258..113.597 rows=3142.00 loops=1)
+   Workers Planned: 2
+   Workers Launched: 2
+   Buffers: shared hit=4776 read=4542
+   ->  Sort  (cost=16178.37..16181.28 rows=1164 width=21) (actual time=74.440..74.539 rows=1047.33 loops=3)
+         Sort Key: payment_date DESC
+         Sort Method: quicksort  Memory: 103kB
+         Buffers: shared hit=4776 read=4542
+         Worker 0:  Sort Method: quicksort  Memory: 60kB
+         Worker 1:  Sort Method: quicksort  Memory: 57kB
+         ->  Parallel Seq Scan on payment  (cost=0.00..16119.09 rows=1164 width=21) (actual time=0.690..73.345 rows=1047.33 loops=3)
+               Filter: ((payment_date >= '2026-09-01 00:00:00'::timestamp without time zone) AND ((payment_status)::text = 'pending'::text))
+               Rows Removed by Filter: 365624
+               Buffers: shared hit=4703 read=4541
+ Planning:
+   Buffers: shared hit=13
+ Planning Time: 0.280 ms
+ Execution Time: 113.867 ms
+```
+
+**After Indexing (`idx_payment_status_date`):**
+```text
+ Index Scan using idx_payment_status_date on payment  (cost=0.43..5645.36 rows=2768 width=21) (actual time=0.047..8.392 rows=3142.00 loops=1)
+   Index Cond: (((payment_status)::text = 'pending'::text) AND (payment_date >= '2026-09-01 00:00:00'::timestamp without time zone))
+   Index Searches: 1
+   Buffers: shared hit=1962 read=1186
+ Planning:
+   Buffers: shared hit=28 dirtied=2
+ Planning Time: 0.174 ms
+ Execution Time: 8.604 ms
+```
 
 ---
 

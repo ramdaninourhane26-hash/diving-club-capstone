@@ -111,7 +111,7 @@ GROUP BY dt.trip_id, dt.trip_date, dt.trip_type, dt.capacity
 ORDER BY dt.trip_date;
 "@ | docker exec -i advdb-postgres psql -U student -d diving_club
 ```
-**Point out:** `Bitmap Index Scan on idx_participant_tags_gin` (8.66x faster vs Seq Scan) and `Index Only Scan using idx_participant_trip_status` with `Heap Fetches: 0` (41.10x faster).
+**Point out:** `Bitmap Index Scan on idx_participant_tags_gin` (5.96x faster vs Seq Scan) and `Index Only Scan using idx_participant_trip_status` with `Heap Fetches: 0` (38.99x faster).
 
 ---
 
@@ -133,7 +133,7 @@ Without `FORCE ROW LEVEL SECURITY`, a table owner (or role with `BYPASSRLS`) ski
 Our policy uses `NULLIF(current_setting('app.current_instructor_id', true), '')::INT`. The second argument `true` (`missing_ok`) prevents an error when the GUC is unset, `NULLIF(..., '')` converts empty strings to `NULL`, and `dt.instructor_id = NULL` evaluates to `UNKNOWN` (fail-closed: **0 rows returned**, never leaking data).
 
 ### 6. Why put `trip_reports` in MongoDB instead of a `JSONB` column inside PostgreSQL?
-`trip_reports` are read as complete trip-level aggregates containing nested environmental objects and variable arrays (`wildlife_sightings`, `incident_logs`). MongoDB gives native `$unwind` → `$group` aggregation pipelines, clean multikey indexes on nested array fields, and schema flexibility without bloating PostgreSQL's transactional heap and WAL with large non-ACID blobs.
+PostgreSQL supports `JSONB` with GIN indexing and JSON path queries, so a `JSONB` column is technically viable. However, `trip_reports` are read as complete trip-level aggregates containing nested environmental objects and variable arrays (`wildlife_sightings`, `incident_logs`), so MongoDB fits better on **schema evolution**, **aggregation ergonomics** (`$unwind` → `$group` → `$sort` and native multikey array indexing), and **workload isolation** (keeping large semi-structured debrief documents out of PostgreSQL's ACID transactional heap and WAL).
 
 ### 7. How do you maintain consistency between PostgreSQL and MongoDB without cross-DB foreign keys?
 MongoDB stores PostgreSQL's canonical IDs (`trip_id`, `site.site_id`, `instructor.instructor_id`, `participants_summary.diver_id`) along with immutable point-in-time snapshots (e.g. instructor name and site metadata at dive time). In production, an outbox table in PostgreSQL or CDC stream (Debezium) would propagate updates asynchronously.
@@ -141,14 +141,14 @@ MongoDB stores PostgreSQL's canonical IDs (`trip_id`, `site.site_id`, `instructo
 ### 8. How does a GIN index work on `dive_participant.tags`, and why does it slow down writes?
 Unlike a B-tree (one index entry per row), a **GIN (Generalized Inverted Index)** extracts each element of `TEXT[]` (`'full_rental'`, `'bapteme'`, etc.) and maps each distinct key to a sorted list/tree of heap tuple pointers (posting lists). Every `INSERT` or `UPDATE` of `tags` must update multiple posting lists (partially buffered in GIN's `fastupdate` pending list), creating write amplification and blocking HOT updates.
 
-### 9. In Query 2, why did `Index Only Scan` report `Heap Fetches: 0`, and why did `VACUUM ANALYZE` matter?
-An `Index Only Scan` can skip reading heap pages only if the index contains all required columns (`trip_id`, `booking_status`) **and** PostgreSQL's **Visibility Map** marks those heap pages as `all-visible`. Immediately after a bulk `INSERT`, `ANALYZE` updates statistics but does *not* update the Visibility Map—running `VACUUM ANALYZE` marks pages `all-visible`, dropping heap fetches to `0` and delivering a **41.10x** speedup.
+### 9. In Query 2, why did `Index Only Scan` eliminate almost all heap accesses, and why did `VACUUM ANALYZE` matter?
+An `Index Only Scan` can skip reading heap pages only if the index contains all required columns (`trip_id`, `booking_status`) **and** PostgreSQL's **Visibility Map** marks those heap pages as `all-visible`. Immediately after a bulk `INSERT`, `ANALYZE` updates statistics but does *not* update the Visibility Map—running `VACUUM ANALYZE` marks pages `all-visible` (yielding `Heap Fetches: 0` across 13,376 matched rows in our live run) and delivers a **38.99x** speedup.
 
 ### 10. Why did `payment` have `55 MB` of indexes for a `72 MB` table?
 `payment` carries three B-tree indexes: `payment_pkey` (`24 MB`), `payment_participant_id_key` (`24 MB` enforcing the 1:1 `UNIQUE(participant_id)` constraint), and our Component C composite index `idx_payment_status_date` (`8,160 kB`). That illustrates why redundant or unused indexes are costly in OLTP tables.
 
 ### 11. Why does `idx_payment_status_date` include `payment_date DESC`, and how did it eliminate the `Sort` node?
-Because Query 3 filters `payment_status = 'pending' AND payment_date >= '2026-09-01'` and orders by `payment_date DESC`, indexing `(payment_status, payment_date DESC)` stores all `'pending'` entries pre-sorted in descending date order. PostgreSQL simply performs a forward `Index Scan` (`12.068 ms` vs `139.738 ms`) without allocating sort memory or spawning parallel gather-merge workers.
+Because Query 3 filters `payment_status = 'pending' AND payment_date >= '2026-09-01'` and orders by `payment_date DESC`, indexing `(payment_status, payment_date DESC)` stores all `'pending'` entries pre-sorted in descending date order. PostgreSQL simply performs a forward `Index Scan` (`8.604 ms` vs `113.867 ms`) without allocating sort memory or spawning parallel gather-merge workers.
 
 ### 12. How do you ensure `equipment_loan` cannot double-book an equipment item concurrently?
 Two complementary layers: (1) `fn_validate_equipment_loan` locks the parent `equipment` row with `SELECT ... FOR UPDATE` and checks `condition = 'good'` and `next_inspection_date >= CURRENT_DATE`, and (2) the partial unique index `uq_equipment_active_loan ON equipment_loan (equipment_id) WHERE status = 'active'` guarantees at most one active loan per physical item at the storage-engine level.

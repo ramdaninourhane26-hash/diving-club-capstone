@@ -133,7 +133,7 @@ The dataset is used to test the collection, indexes, and implemented queries wit
 
 ## 8. MongoDB Query Execution Results
 
-The five MongoDB queries are documented as a reported project execution result against the `trip_reports` collection containing 10,000 documents; they were not independently re-executed or verified in the current review.
+The five MongoDB queries were executed live against the `trip_reports` collection in `advdb-mongo` containing 10,000 documents (with reports 1–10 matching PostgreSQL `dive_trip` 1–10 metadata and reports 11–10000 using synthetic `trip_id` values `1011–11000`).
 
 | Query | Description | Execution Result |
 |---|---|---|

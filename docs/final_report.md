@@ -45,9 +45,9 @@ The system models the operations of a **CMAS-affiliated diving club** that serve
    - **P2** (`configured_max_depth = 30m`, prerequisite: valid `P1`)
    - **P3** (`configured_max_depth = 40m`, prerequisite: valid `P2`)
 3. **Training Enrollments & Evaluations:** Divers can only enroll in a `P2` or `P3` course if they hold a non-expired, non-revoked prerequisite certificate (`valid` and `expiration_date IS NULL OR expiration_date >= CURRENT_DATE`). Practical/theory evaluations are stored in `training_test` with `score` in `[0, 100]` and `result` in `('passed', 'failed')`.
-4. **Dive Sites & Dive Trips:** Sites store geographic coordinates (`gps_point`) and multi-valued tags (`features TEXT[]`). Trips are strictly partitioned by `chk_trip_type_rules`:
+4. **Dive Sites & Dive Trips:** Sites store geographic coordinates (`gps_point`) and multi-valued tags (`features TEXT[]`). All trips must satisfy `planned_max_depth <= dive_site.site_max_depth` (enforced on `dive_trip` by `trg_validate_dive_trip_training_depth` and protected against site depth reductions by `trg_validate_dive_site_max_depth_update`). Trips are strictly partitioned by `chk_trip_type_rules`:
    - **Exploration trips (`'exploration'`):** `target_level_id IS NULL` and `planned_max_depth <= 12` meters.
-   - **Training trips (`'training'`):** `target_level_id IS NOT NULL` and `planned_max_depth` bounded by `certification_level.configured_max_depth` (and overall trip depth `<= 40` meters).
+   - **Training trips (`'training'`):** `target_level_id IS NOT NULL` and `planned_max_depth <= certification_level.configured_max_depth` (enforced by `trg_validate_dive_trip_training_depth`, protected by `trg_validate_certification_level_max_depth_update`, and bounded overall by `planned_max_depth <= 40` meters).
 5. **Bookings, Buddy Rules & Capacity:** A diver can book at most once per trip (`uq_trip_diver`). A diver cannot be their own buddy (`chk_not_own_buddy`), and any assigned `buddy_diver_id` must already hold an active (`'confirmed'` or `'attended'`) booking on the same trip. Total `'confirmed'`/`'attended'` bookings must never exceed `dive_trip.capacity`.
 6. **Equipment & Loans:** Club gear (`'cylinder'`, `'regulator'`, `'bcd'`, `'wetsuit'`, `'computer'`) tracks condition (`'good'`, `'maintenance'`, `'retired'`) and inspection windows (`next_inspection_date > last_inspection_date`). Only `'good'`, in-inspection equipment with no other `'active'` loan can be loaned out.
 7. **Payments:** Each booking has a 1:0..1 `payment` record (`UNIQUE (participant_id)`) with positive `amount`, `payment_method` in `('cash', 'card', 'transfer')`, and `payment_status` in `('pending', 'paid', 'refunded')`.
@@ -59,7 +59,7 @@ The system models the operations of a **CMAS-affiliated diving club** that serve
 
 ### 3.1 Normalized 3NF Schema (12 Tables)
 
-The relational core consists of exactly **12 tables in Third Normal Form (3NF)** defined in [01a_schema_A.sql](../postgres/01a_schema_A.sql) and [01b_schema_B.sql](../postgres/01b_schema_B.sql).
+The relational core consists of exactly **12 tables in Third Normal Form (3NF)** defined in `postgres/01a_schema_A.sql` and `postgres/01b_schema_B.sql`.
 
 ```mermaid
 erDiagram
@@ -169,7 +169,7 @@ erDiagram
         varchar payment_status
     }
 
-    certification_level ||--o| certification_level : "prerequisite"
+    certification_level |o--o{ certification_level : "prerequisite"
     diver ||--o{ diver_certification : "holds"
     certification_level ||--o{ diver_certification : "grants"
     diver ||--o{ training_enrollment : "enrolls"
@@ -179,10 +179,10 @@ erDiagram
     instructor ||--o{ training_test : "grades"
     dive_site ||--o{ dive_trip : "hosts"
     instructor ||--o{ dive_trip : "leads"
-    certification_level ||--o{ dive_trip : "target_level"
+    certification_level |o--o{ dive_trip : "target_level"
     dive_trip ||--o{ dive_participant : "has"
     diver ||--o{ dive_participant : "books"
-    diver ||--o{ dive_participant : "buddy_for"
+    diver |o--o{ dive_participant : "buddy_for"
     equipment ||--o{ equipment_loan : "loaned_as"
     dive_participant ||--o{ equipment_loan : "borrows"
     dive_participant ||--o| payment : "paid_via"
@@ -192,16 +192,16 @@ erDiagram
 |---|---|---|---|
 | 1 | `diver` | `diver_id` | `UNIQUE(email)`, `CHECK(client_type IN ('tourist','member'))`, `chk_diver_membership_date` |
 | 2 | `instructor` | `instructor_id` | `UNIQUE(email)`, `UNIQUE(qualification_ref)`, `CHECK(instructor_level IN ('M1','M2'))` |
-| 3 | `certification_level` | `level_id` | `UNIQUE(code)`, self-FK `prerequisite_level_id`, `chk_level_prerequisite` |
+| 3 | `certification_level` | `level_id` | `UNIQUE(code)`, self-FK `prerequisite_level_id`, `chk_level_prerequisite`, `CHECK(configured_max_depth IN (20,30,40))` |
 | 4 | `diver_certification` | `diver_cert_id` | FKs `diver_id`, `level_id`; `UNIQUE(certificate_ref)`, `uq_diver_level_date`, `chk_certification_dates` |
 | 5 | `training_enrollment` | `enrollment_id` | FKs `diver_id`, `target_level_id`, `instructor_id`; `chk_enrollment_dates` |
-| 6 | `training_test` | `test_id` | FKs `enrollment_id`, `instructor_id`; `CHECK(score BETWEEN 0 AND 100)` |
-| 7 | `dive_site` | `site_id` (identity) | `UNIQUE(name)`, `coordinates gps_point`, `features TEXT[]`, `chk_gps_bounds` |
-| 8 | `dive_trip` | `trip_id` (identity) | FKs `site_id`, `instructor_id`, `target_level_id`; `chk_trip_type_rules` |
+| 6 | `training_test` | `test_id` | FKs `enrollment_id`, `instructor_id`; `CHECK(score BETWEEN 0 AND 100)`, `CHECK(result IN ('passed','failed'))` |
+| 7 | `dive_site` | `site_id` (identity) | `UNIQUE(name)`, `coordinates gps_point`, `features TEXT[]`, `chk_gps_bounds`, `CHECK(site_max_depth BETWEEN 1 AND 60)` |
+| 8 | `dive_trip` | `trip_id` (identity) | FKs `site_id`, `instructor_id`, `target_level_id`; `chk_trip_type_rules`, `CHECK(planned_max_depth > 0 AND planned_max_depth <= 40)` |
 | 9 | `dive_participant` | `participant_id` (identity) | FKs `trip_id`, `diver_id`, `buddy_diver_id`; `uq_trip_diver`, `chk_not_own_buddy`, `tags TEXT[]` |
 | 10 | `equipment` | `equipment_id` (identity) | `UNIQUE(serial_number)`, `chk_inspection_dates` |
-| 11 | `equipment_loan` | `loan_id` (identity) | FKs `equipment_id`, `participant_id`; `chk_loan_dates`, partial unique `uq_equipment_active_loan` |
-| 12 | `payment` | `payment_id` (identity) | FK `UNIQUE(participant_id)`, `CHECK(amount > 0)` |
+| 11 | `equipment_loan` | `loan_id` (identity) | FKs `equipment_id`, `participant_id`; `chk_loan_dates`, partial unique `uq_equipment_active_loan` (`03b_logic_B.sql`) |
+| 12 | `payment` | `payment_id` (identity) | FK `UNIQUE(participant_id)`, `CHECK(amount > 0)`, `CHECK(payment_method/payment_status)` |
 
 ### 3.2 Object-Relational Design Choices & Exclusion of Table Inheritance
 
@@ -222,7 +222,7 @@ erDiagram
 
 ### 3.3 PL/pgSQL Business Logic
 
-Defined in [03a_logic_A.sql](../postgres/03a_logic_A.sql) and [03b_logic_B.sql](../postgres/03b_logic_B.sql):
+Defined in `postgres/03a_logic_A.sql` and `postgres/03b_logic_B.sql`:
 
 | Routine | Kind | Responsibility |
 |---|---|---|
@@ -244,7 +244,7 @@ Defined in [03a_logic_A.sql](../postgres/03a_logic_A.sql) and [03b_logic_B.sql](
 Under PostgreSQL's default `READ COMMITTED` isolation level, if two concurrent booking transactions check `COUNT(*) FROM dive_participant WHERE trip_id = 10` without locking the parent `dive_trip` row, both transactions observe the same available capacity (`1` confirmed participant out of `capacity = 2`), both conclude 1 spot remains, and both attempt to insert a new participant—resulting in **3 confirmed participants on a 2-seat trip** (overbooking). This check-then-insert race across two concurrent bookings is prevented by `SELECT ... FOR UPDATE` on the parent `dive_trip` row, which serializes competing booking transactions for the same trip.
 
 #### Mechanism: Pessimistic Row-Level Locking (`SELECT ... FOR UPDATE`)
-Inside `book_dive_trip` ([03b_logic_B.sql](../postgres/03b_logic_B.sql)):
+Inside `book_dive_trip` (`postgres/03b_logic_B.sql`):
 1. **Step 1:** Executes `SELECT ... INTO v_trip FROM dive_trip WHERE trip_id = p_trip_id FOR UPDATE;` to acquire an exclusive row lock on the target trip. Any concurrent transaction attempting to book the same `trip_id` blocks immediately on this lock until the first transaction commits or rolls back.
 2. **Step 2:** Validates that the trip is `'open'` and the diver is `'active'`.
 3. **Step 3:** Counts `'confirmed'` and `'attended'` rows under the lock and raises an exception if `v_current_count >= v_trip.capacity`.
@@ -259,7 +259,7 @@ Verified live against `advdb-postgres` (`diving_club_verify`) on `trip_id = 10` 
 
 ### 3.5 Views, Materialized View, and Security Model
 
-Defined in [04a_views_roles_A.sql](../postgres/04a_views_roles_A.sql) and [04b_rls_concurrency_B.sql](../postgres/04b_rls_concurrency_B.sql):
+Defined in `postgres/04a_views_roles_A.sql` and `postgres/04b_rls_concurrency_B.sql`:
 
 1. **Views:**
    - **Standard View:** `v_trip_participants` created `WITH (security_invoker = true)`, joining `dive_participant`, `diver`, `dive_trip`, `dive_site`, and `instructor`. Because `security_invoker = true` is enabled, querying the view automatically enforces the caller's RLS policies on `dive_participant`.
@@ -284,14 +284,14 @@ Defined in [04a_views_roles_A.sql](../postgres/04a_views_roles_A.sql) and [04b_r
 
 ### 4.1 Native Document Model & Cross-Engine Referencing
 
-[01_seed_trip_reports.js](../mongo/01_seed_trip_reports.js) populates `diving_club.trip_reports` with **10,000 semi-structured documents**. Each document embeds nested snapshots (`site`, `instructor`, `sea_conditions`, `weather_observations`, `instructor_debriefing`) and variable-length arrays (`participants_summary`, `wildlife_sightings`, `incident_logs`) while referencing PostgreSQL identifiers (`trip_id`, `site.site_id`, `instructor.instructor_id`, `participants_summary.diver_id`).
+`mongo/01_seed_trip_reports.js` populates `diving_club.trip_reports` with **10,000 semi-structured documents**. Each document embeds nested snapshots (`site`, `instructor`, `sea_conditions`, `weather_observations`, `instructor_debriefing`) and variable-length arrays (`participants_summary`, `wildlife_sightings`, `incident_logs`) while referencing PostgreSQL identifiers (`trip_id`, `site.site_id`, `instructor.instructor_id`, `participants_summary.diver_id`).
 
 **ID traceability note (consistent with the MongoDB justification):** `site.site_id`, `instructor.instructor_id`, and `participants_summary.diver_id` are canonical PostgreSQL seed IDs. The first 10 MongoDB reports reuse `trip_id` values `1–10` and use canonical PostgreSQL `dive_trip` metadata for those IDs (site/instructor references, trip date, trip type). The remaining report content is synthetically generated for representative volume. Reports 11–10000 use synthetic historical `trip_id` values (`1011–11000`, from `1000 + report_id` for reports 11–10000) and do not correspond to PostgreSQL `dive_trip` rows. No cross-database foreign key is enforced; identifier/metadata traceability is explicit for the first 10, while PostgreSQL remains the transactional source of truth.
 
 ### 4.2 Why MongoDB Fits `trip_reports` (Access Patterns & PostgreSQL Trade-Offs)
 
 - **Access Patterns:**
-  1. **Single-read full debriefing (`Q1`):** Fetch an entire trip report (site metadata, instructor notes, sea/weather metrics, participant depths, sightings, incidents) by `site.site_id` or `trip_id` in one round-trip.
+  1. **Single-read site debriefing lookup (`Q1`):** Retrieve full trip reports (site metadata, instructor summary, sea/weather conditions, participant depths, sightings, incidents) filtered by `site.site_id` and sorted by `trip_date DESC` in one query (`Q1`).
   2. **Array element filtering (`Q2`, `Q4`):** Search inside `wildlife_sightings.species` or locate trips with non-empty `incident_logs`.
   3. **Nested environmental range queries (`Q3`):** Filter on `sea_conditions.visibility_m` and `sea_conditions.water_temperature_c`.
   4. **Analytical aggregation (`Q5`):** Unwind `wildlife_sightings` across 10,000 documents to rank marine species abundance and average observation depth per site.
@@ -301,15 +301,15 @@ Defined in [04a_views_roles_A.sql](../postgres/04a_views_roles_A.sql) and [04b_r
 
 ### 4.3 Indexes & Implemented Queries (`Q1`–`Q5`)
 
-Indexes created on `trip_reports`: `_id_`, `site.site_id_1`, `wildlife_sightings.species_1`, and compound `sea_conditions.visibility_m_1_sea_conditions.water_temperature_c_1`.
+Indexes created on `trip_reports` (`mongo/01_seed_trip_reports.js`): `_id_` (default), `{ "site.site_id": 1 }` (`site.site_id_1`), `{ "wildlife_sightings.species": 1 }` (`wildlife_sightings.species_1`), and `{ "sea_conditions.visibility_m": 1, "sea_conditions.water_temperature_c": 1 }` (`sea_conditions.visibility_m_1_sea_conditions.water_temperature_c_1`).
 
 | Query | Script | Operation & Observed Result (on 10,000 docs) |
 |---|---|---|
-| **Q1** | [queries_A.js](../mongo/queries_A.js) | Filter `{ "site.site_id": 1 }`, project summary fields, sort `trip_date: -1`, limit `5` → returned 5 latest reports for *Baie de Collo*. |
-| **Q2** | [queries_A.js](../mongo/queries_A.js) | Multikey array query `{ "wildlife_sightings.species": "Caretta caretta (Sea Turtle)" }`, limit `5` → returned 5 matching reports. |
-| **Q3** | [queries_A.js](../mongo/queries_A.js) | Compound index range query `visibility_m >= 15` and `water_temperature_c` in `[20, 27]`, limit `10` → returned 10 matching reports. |
-| **Q4** | [queries_B.js](../mongo/queries_B.js) | `countDocuments({ "incident_logs.0": { $exists: true } })` + sample 5 → **1,250** reports with logged incidents. |
-| **Q5** | [queries_B.js](../mongo/queries_B.js) | Aggregation pipeline (`$unwind` → `$group` → `$sort` → `$limit` → `$project`) → top 10 site/species pairs (e.g., *Crique de Tipaza* / *Diplodus sargus (White Seabream)*: `668` sightings, `3,340` individuals, `8m` avg depth). |
+| **Q1** | `mongo/queries_A.js` | Filter `{ "site.site_id": 1 }`, project summary fields, sort `trip_date: -1`, limit `5` → returned 5 latest reports for *Baie de Collo*. |
+| **Q2** | `mongo/queries_A.js` | Multikey array query `{ "wildlife_sightings.species": "Caretta caretta (Sea Turtle)" }`, limit `5` → returned 5 matching reports. |
+| **Q3** | `mongo/queries_A.js` | Compound index range query `visibility_m >= 15` and `water_temperature_c` in `[20, 27]`, limit `10` → returned 10 matching reports. |
+| **Q4** | `mongo/queries_B.js` | `countDocuments({ "incident_logs.0": { $exists: true } })` + sample 5 → **1,250** reports with logged incidents. |
+| **Q5** | `mongo/queries_B.js` | Aggregation pipeline (`$unwind` → `$group` → `$sort` → `$limit` → `$project`) → top 10 site/species pairs (e.g., *Crique de Tipaza* / *Diplodus sargus (White Seabream)*: `668` sightings, `3,340` individuals, `8m` avg depth). |
 
 ---
 
@@ -317,7 +317,7 @@ Indexes created on `trip_reports`: `_id_`, `site.site_id_1`, `wildlife_sightings
 
 ### 5.1 Bulk Data Generation Strategy
 
-[05a_perf_volume_and_before.sql](../postgres/05a_perf_volume_and_before.sql) preserves all seed rows and scales the database via `generate_series` to:
+`postgres/05a_perf_volume_and_before.sql` preserves all seed rows and scales the database via `generate_series` to:
 - `diver`: **10,000** rows
 - `dive_trip`: **20,000** rows
 - `dive_participant`: **1,100,015** rows (using a bijective modular mapping `(11 + t_idx, 21 + ((t_idx + k) % 9980))` to guarantee `uq_trip_diver` uniqueness; `trg_validate_participant_buddy` disabled only during bulk `INSERT` where `buddy_diver_id IS NULL`, then immediately re-enabled)
@@ -330,12 +330,12 @@ Indexes created on `trip_reports`: `_id_`, `site.site_id_1`, `wildlife_sightings
 | Query | Plan Before | Time Before | Buffers Before | Plan After | Time After | Buffers After | Speedup |
 |---|---|---:|---:|---|---:|---:|---:|
 | **Q1:** `dive_participant.tags @> ARRAY['full_rental', 'bapteme']` (2,202 rows) | `Gather` + `Parallel Seq Scan` on `dive_participant` | **299.509 ms** | `hit=9477 read=7476` (**16,953**) | `Bitmap Heap Scan` + `Bitmap Index Scan` (`idx_participant_tags_gin`) | **50.231 ms** | `hit=1352 read=917` (**2,269**) | **5.96x** (-83.2% time) |
-| **Q2:** Open `dive_trip` in `[2026-06-01, 2026-09-01)` + participant counts (248 trips / 13,376 rows) | `Hash Right Join` (`Seq Scan` on `dive_participant` + `Seq Scan` on `dive_trip`) | **392.255 ms** | `hit=9703 read=7189` (**16,892**) | `Nested Loop Left Join` (`Bitmap Index Scan` on `idx_dive_trip_status_date` + `Index Only Scan` on `idx_participant_trip_status`, `Heap Fetches: 0`) | **10.061 ms** | `hit=716 read=207` (**923**) | **38.99x** (-97.4% time) |
+| **Q2:** Open `dive_trip` (`dt.status = 'open' AND dt.trip_date >= TIMESTAMP '2026-06-01 00:00:00' AND dt.trip_date < TIMESTAMP '2026-09-01 00:00:00'`) + participant counts (248 trips / 13,376 rows) | `Hash Right Join` (`Seq Scan` on `dive_participant` + `Seq Scan` on `dive_trip`) | **392.255 ms** | `hit=9703 read=7189` (**16,892**) | `Nested Loop Left Join` (`Bitmap Index Scan` on `idx_dive_trip_status_date` + `Index Only Scan` on `idx_participant_trip_status`, `Heap Fetches: 0`) | **10.061 ms** | `hit=716 read=207` (**923**) | **38.99x** (-97.4% time) |
 | **Q3:** `payment_status = 'pending' AND payment_date >= '2026-09-01' ORDER BY payment_date DESC` (3,142 rows) | `Gather Merge` + `Sort` + `Parallel Seq Scan` on `payment` | **113.867 ms** | `hit=4776 read=4542` (**9,318**) | `Index Scan` (`idx_payment_status_date`, zero `Sort`) | **8.604 ms** | `hit=1962 read=1186` (**3,148**) | **13.23x** (-92.4% time) |
 
 ### 5.3 Storage & Write-Amplification Trade-Offs
 
-Measured relation sizes from [05b_perf_after.sql](../postgres/05b_perf_after.sql):
+Measured relation sizes from `postgres/05b_perf_after.sql`:
 
 | Table | Heap Size | Total Index Size | Total Relation Size | New Component C Indexes |
 |---|---:|---:|---:|---|

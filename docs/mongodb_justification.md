@@ -50,7 +50,7 @@ The document structure allows each report to contain nested objects and arrays w
 
 ### Primary Access Patterns on `trip_reports`
 
-1. **Single-read full debriefing:** Load a complete trip report by `site.site_id` or `trip_id` (site metadata, instructor summary, sea/weather conditions, participant depths, sightings, and incidents) in one document fetch (`Q1`).
+1. **Single-read site debriefing lookup:** Load full trip reports (site metadata, instructor summary, sea/weather conditions, participant depths, sightings, and incidents) filtered by `site.site_id` and sorted by `trip_date DESC` in one query (`Q1`).
 2. **Array element search:** Find all reports where a specific marine species was observed inside `wildlife_sightings.species` (`Q2`) or filter reports that logged at least one safety incident in `incident_logs` (`Q4`).
 3. **Environmental range queries:** Filter reports on nested sea-condition attributes (`visibility_m >= 15`, `water_temperature_c BETWEEN 20 AND 27`) (`Q3`).
 4. **Analytical aggregation:** Unwind `wildlife_sightings` across 10,000 documents to compute per-site, per-species sighting totals and average depth (`Q5`).

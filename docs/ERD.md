@@ -123,7 +123,7 @@ erDiagram
         varchar payment_status
     }
 
-    certification_level ||--o| certification_level : "prerequisite"
+    certification_level |o--o{ certification_level : "prerequisite"
     diver ||--o{ diver_certification : "holds"
     certification_level ||--o{ diver_certification : "grants"
     diver ||--o{ training_enrollment : "enrolls"
@@ -133,10 +133,10 @@ erDiagram
     instructor ||--o{ training_test : "grades"
     dive_site ||--o{ dive_trip : "hosts"
     instructor ||--o{ dive_trip : "leads"
-    certification_level ||--o{ dive_trip : "target_level"
+    certification_level |o--o{ dive_trip : "target_level"
     dive_trip ||--o{ dive_participant : "has"
     diver ||--o{ dive_participant : "books"
-    diver ||--o{ dive_participant : "buddy_for"
+    diver |o--o{ dive_participant : "buddy_for"
     equipment ||--o{ equipment_loan : "loaned_as"
     dive_participant ||--o{ equipment_loan : "borrows"
     dive_participant ||--o| payment : "paid_via"
@@ -153,7 +153,7 @@ erDiagram
 | 5 | `training_enrollment` | `01a_schema_A.sql` | Prerequisite check enforced via `before_training_enrollment_check` trigger |
 | 6 | `training_test` | `01a_schema_A.sql` | `CHECK(score BETWEEN 0 AND 100)`, `CHECK(result IN ('passed','failed'))` |
 | 7 | `dive_site` | `01b_schema_B.sql` | Composite type `gps_point`, `TEXT[]` array `features`, GPS bounds check |
-| 8 | `dive_trip` | `01b_schema_B.sql` | `exploration` (depth <= 12m, no target level) vs `training` (target level required) |
+| 8 | `dive_trip` | `01b_schema_B.sql` | `exploration` (depth <= 12m, no target level) vs `training` (target level required), `planned_max_depth <= site_max_depth` & `<= configured_max_depth` via triggers |
 | 9 | `dive_participant` | `01b_schema_B.sql` | `UNIQUE(trip_id, diver_id)`, `TEXT[]` array `tags`, RLS enabled & forced |
 | 10 | `equipment` | `01b_schema_B.sql` | `UNIQUE(serial_number)`, `next_inspection_date > last_inspection_date` |
 | 11 | `equipment_loan` | `01b_schema_B.sql` | Partial unique index `uq_equipment_active_loan`, condition/inspection trigger |
